@@ -684,14 +684,14 @@ impl WordApp {
     }
 
     /// The close requests of the windows' close buttons from this frame: File › Close in that
-    /// window, which asks about unsaved changes first. The last window's close quits, which the
-    /// host asks about ([`WordApp::close_requested`]).
+    /// window, which asks about unsaved changes first. On macOS the last document leaves a
+    /// documentless window so WordCraft stays active. Other windowless hosts quit on the last close.
     fn window_events(&mut self, closes: &[WindowId]) {
         for &id in closes {
             if self.quit_requested || !self.windows.list.contains(id) {
                 continue;
             }
-            if self.windows.list.len() > 1 {
+            if self.windows.list.len() > 1 || self.ctx.as_ref().is_some_and(|ctx| WindowHost::of(ctx).shell().os.is_mac()) {
                 self.close_window(id.get());
             } else if self.ctx.as_ref().is_some_and(windowless_root) {
                 // The only window has no root to take its close: it asks as a quit does, which
@@ -724,8 +724,7 @@ impl WordApp {
         self.status(crate::i18n::fmt(tl!("A window for “{name}” could not be opened, so that document has no window."), &[("name", &name)]));
     }
 
-    /// The close button of window `key` (not the last one): File › Close in that window, which
-    /// asks about unsaved changes first.
+    /// The close button of window `key`: File › Close in that window, which asks about unsaved changes first.
     pub(crate) fn close_window(&mut self, key: u64) {
         if self.raise_closing().is_some() {
             return;
@@ -735,8 +734,10 @@ impl WordApp {
         }
         self.focus_window(key);
         if !self.has_document() {
-            // An empty window beside others: nothing to ask about.
-            let _ = self.close_shown_document();
+            // Remove an empty window beside others. Keep the only empty window available for New and Open.
+            if self.windows.list.len() > 1 {
+                let _ = self.close_shown_document();
+            }
             return;
         }
         if let Err(e) = self.run("file.close", json!({})) {

@@ -57,7 +57,7 @@ use wordcraft_ui_egui::{Services, WordApp, prefs::Prefs};
 struct App {
     app: WordApp,
     #[cfg(target_os = "macos")]
-    native_menu: Option<craft::menu::NativeMenu>,
+    native_menu: Option<native_menu::AppMenu>,
     /// The native panels behind the file service the app reaches through `Host::files`.
     panels: FilePanels,
     /// Feeds the files dropped on the window into the app's intake (`Services::intake`), the one
@@ -89,7 +89,7 @@ impl App {
         self.app.logic(ctx);
         #[cfg(target_os = "macos")]
         if let Some(menu) = &mut self.native_menu {
-            native_menu::update(menu, &mut self.app, ctx);
+            menu.update(&mut self.app, ctx);
         }
         self.panels.pump_with(self.app.dialog_host_mut(), frame);
         // A quit that waits for nothing (the documents are answered for) closes the root window.
@@ -894,7 +894,7 @@ fn main() -> eframe::Result {
         }
         Ok(Box::new(App {
             #[cfg(target_os = "macos")]
-            native_menu: native_menu::install(&ctx, &app),
+            native_menu: native_menu::AppMenu::install(&ctx, &app),
             app,
             panels,
             drops,
@@ -1236,24 +1236,16 @@ mod smoke {
     #[cfg(target_os = "macos")]
     #[test]
     fn native_about_shows_credits_and_closes_with_escape() {
-        use craft::menu::{Backend, Dispatch, Event, ItemRole, MenuBar, NativeMenu};
-
-        struct Selection(Vec<Event>);
-        impl Backend for Selection {
-            fn sync(&mut self, _: &MenuBar) {}
-            fn attach(&mut self, _: Dispatch) {}
-            fn drain(&mut self) -> Vec<Event> {
-                std::mem::take(&mut self.0)
-            }
-        }
+        use craft::menu::{CommandRef, Event};
 
         let mut run = Run::new();
         run.app.app.start_screen();
         run.settle();
         let before = run.app.app.session.doc.plain_text(wordcraft_doc::StoryRef::Body);
-        let layout = native_menu::layout(&str::to_owned);
-        let about = layout.bar.items().into_iter().find(|item| item.role == Some(ItemRole::About)).unwrap().command.clone();
-        run.app.native_menu = Some(NativeMenu::new(Box::new(Selection(vec![Event::Click(about)]))));
+        let fake = native_menu::FakeBackend::default();
+        let about = CommandRef::with_params("ui.dialog", json!({"name": "about"}));
+        fake.events.borrow_mut().push(Event::Click(about));
+        run.app.native_menu = Some(native_menu::AppMenu::with_backend(fake, &run.app.app));
         run.settle();
         assert!(run.app.app.dialog_host_mut().shows_modal());
         let tree = run.frames.tree();
@@ -1272,19 +1264,78 @@ mod smoke {
         assert_eq!(run.app.app.session.doc.plain_text(wordcraft_doc::StoryRef::Body), before);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_menu_tracks_document_and_selection_state() {
+        use craft::menu::Event;
+
+        let mut run = Run::new();
+        run.app.app.start_screen();
+        let fake = native_menu::FakeBackend::default();
+        let synced = fake.synced.clone();
+        let events = fake.events.clone();
+        let dispatch_cell = fake.dispatch.clone();
+        run.app.native_menu = Some(native_menu::AppMenu::with_backend(fake, &run.app.app));
+        run.settle();
+
+        let menu_titles =
+            synced.borrow().last().unwrap().menus.iter().map(|menu| menu.english.as_deref().unwrap_or(&menu.title).to_owned()).collect::<Vec<_>>();
+        assert_eq!(menu_titles, ["WordCraft", "File", "Edit", "View", "Insert", "Format", "Tools", "Table", "Window", "Help"]);
+        let item = |id| {
+            let synced = synced.borrow();
+            synced.last().unwrap().items().into_iter().find(|item| item.command.id == id).unwrap().clone()
+        };
+        let new = item("file.new");
+        assert!(new.enabled);
+        assert!(item("file.open").enabled);
+        assert!(!item("file.close").enabled);
+        assert!(!item("file.save").enabled);
+        assert!(!item("table.properties").enabled);
+
+        let dispatch = dispatch_cell.borrow().as_ref().unwrap().clone();
+        let shortcut = new.shortcut.unwrap();
+        events.borrow_mut().push(dispatch.chosen(&new.command, Some(&shortcut), new.layout_shortcut, true, shortcut.mods, None));
+        run.settle();
+        assert!(run.app.app.has_document());
+        assert!(item("file.close").enabled);
+        assert!(item("file.save").enabled);
+        assert!(!item("review.thesaurus").enabled);
+        assert!(!item("edit.undo").enabled);
+        assert!(!item("edit.redo").enabled);
+        assert!(!item("edit.copy").enabled);
+        assert!(!item("table.properties").enabled);
+
+        run.app.app.run("text.insert", json!({"text": "copy this"})).unwrap();
+        run.app.app.run("select.all", json!({})).unwrap();
+        run.settle();
+        assert!(item("edit.undo").enabled);
+        assert!(item("edit.copy").enabled);
+
+        events.borrow_mut().push(Event::Click(item("file.close").command));
+        run.settle();
+        assert!(run.app.app.dialog_host_mut().shows_modal(), "closing an edited document asks about its changes");
+        run.app.app.run("ui.saveChanges", json!({"answer": "dontSave"})).unwrap();
+        run.settle();
+        assert!(!run.app.app.has_document());
+        assert!(!run.app.app.quit_requested);
+        assert!(item("file.new").enabled);
+        assert!(item("file.open").enabled);
+        assert!(!item("file.save").enabled);
+    }
+
     /// With a modal dialog open, Quit stays enabled and ⌘Q / menu Quit still run `ui.quit`:
     /// a clean document quits and a modified one opens Save Changes (#8792).
     #[cfg(target_os = "macos")]
     #[test]
     fn native_quit_works_while_a_modal_dialog_is_open() {
-        use craft::menu::{ItemRole, NativeMenu};
+        use craft::menu::ItemRole;
 
         let mut clean = Run::new();
         let fake = native_menu::FakeBackend::default();
         let synced = fake.synced.clone();
         let events = fake.events.clone();
         let dispatch_cell = fake.dispatch.clone();
-        clean.app.native_menu = Some(NativeMenu::new(Box::new(fake)));
+        clean.app.native_menu = Some(native_menu::AppMenu::with_backend(fake, &clean.app.app));
         clean.app.app.run("ui.dialog", json!({"name": "about"})).unwrap();
         clean.settle();
         assert!(clean.app.app.dialog_host_mut().shows_modal());
@@ -1299,6 +1350,7 @@ mod smoke {
         };
         let dispatch = dispatch_cell.borrow().as_ref().unwrap().clone();
         let cmd_q = quit.shortcut.unwrap();
+        assert_eq!(cmd_q, craft::keymap::Chord::new(craft::keymap::Mods::CMD, craft::keymap::Key::Q));
         events.borrow_mut().push(dispatch.chosen(&quit.command, Some(&cmd_q), quit.layout_shortcut, true, cmd_q.mods, None));
         clean.settle();
         assert!(clean.app.app.quit_requested, "Cmd+Q quits a clean document while About is open");
@@ -1307,7 +1359,7 @@ mod smoke {
         let fake = native_menu::FakeBackend::default();
         let events = fake.events.clone();
         let dispatch_cell = fake.dispatch.clone();
-        dirty.app.native_menu = Some(NativeMenu::new(Box::new(fake)));
+        dirty.app.native_menu = Some(native_menu::AppMenu::with_backend(fake, &dirty.app.app));
         dirty.app.app.run("text.insert", json!({"text": "unsaved"})).unwrap();
         dirty.app.app.run("ui.dialog", json!({"name": "paragraph"})).unwrap();
         dirty.settle();

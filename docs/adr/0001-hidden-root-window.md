@@ -3,12 +3,14 @@
 The first window an app opens is the framework's root window, and the app ends when it closes. WordCraft
 used to keep it open when the user closed it with other document windows open: it switched to another
 window's document and that window disappeared, so the window the user closed stayed and a different one
-vanished (#7752). We decided instead that the window the user closes is always the one that goes, and
-nothing adopts another document. The app ends only when the last document window closes or the user quits.
+vanished (#7752). We decided instead that closing a window never moves another document into it.
+With a windowless root, the framework ends the app when the last document viewport disappears or the user quits.
+On macOS, closing the last document leaves WordCraft's empty window in place so New and Open still work from
+the system menu bar.
 
 On native hosts (macOS, Windows, Linux, BSD) the root window is created hidden and never painted. Every
-document window, the first one included, is a child window, so closing a document window closes exactly that
-window. The web host is out of scope: it has one window, the page's canvas, which is the root viewport and
+document window, the first one included, is a child window and can close independently.
+The web host is out of scope: it has one window, the page's canvas, which is the root viewport and
 draws the document itself, so there it stays as it is. The mechanism comes
 from the prototype in storytold/craft-libs#584; the framework docs (`docs/craft-framework.md` in
 craft-libs) will carry it.

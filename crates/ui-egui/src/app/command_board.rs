@@ -337,6 +337,32 @@ impl WordApp {
         input.states(&self.command_states)
     }
 
+    /// Whether the app can run this command in the active window. Native menus use the same
+    /// availability as the ribbon and the command palette.
+    #[cfg(target_os = "macos")]
+    pub fn native_menu_command_enabled(&self, id: &str) -> bool {
+        command_enabled(self, id)
+    }
+
+    /// Whether Customize Keyboard is waiting for a shortcut in the active window.
+    #[cfg(target_os = "macos")]
+    pub fn native_menu_recording_shortcut(&self) -> bool {
+        crate::dialogs::keyboard_recording(&self.dialog_host)
+    }
+
+    /// Run a native menu selection through the same user command path as a ribbon menu.
+    #[cfg(target_os = "macos")]
+    pub fn run_native_menu_command(&mut self, ctx: &egui::Context, command: CommandRef) {
+        let mut output = FrameOutput::default();
+        output.fired.push(craft::ui::runtime::commands::Fired::new(
+            command,
+            FireSource::Menu,
+            craft::ui::runtime::commands::FirePhase::Press,
+            ctx.input(|input| input.time),
+        ));
+        self.run_fired(ctx, &output);
+    }
+
     /// Run what the runtime fired this frame, in order, in the window that is active. Automation
     /// goes through [`WordApp::execute`] (never asks), every other source through
     /// [`WordApp::run`]. A command fired from anything but a key hands focus back to the page,

@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use craft::automation::control::{ControlRequest, Reply};
+use craft::host::target::{Caps, Os, ShellInfo};
 use craft::host::{Picked, ScriptedFiles};
 use craft_ui_test_kit::windows::Windows as Kit;
 use egui::{ViewportCommand, ViewportEvent, ViewportId, ViewportInfo};
@@ -40,8 +41,12 @@ impl Rig {
 
     /// A rig whose root is a windowless logical root: every document window is a child.
     fn windowless() -> Rig {
-        let spec = craft::ui::InstallSpec::new(craft::host::target::ShellInfo::default(), Arc::new(craft::ui::testing::windows::FakeSystem::new()))
-            .windowless_root();
+        Self::windowless_on(Os::current())
+    }
+
+    fn windowless_on(os: Os) -> Rig {
+        let shell = ShellInfo::default().os(os).caps(Caps::native(os));
+        let spec = craft::ui::InstallSpec::new(shell, Arc::new(craft::ui::testing::windows::FakeSystem::new())).windowless_root();
         Rig { kit: Kit::with(spec), focused: None, closing: Vec::new(), commands: Vec::new(), drawn: Vec::new(), builders: Vec::new() }
     }
 
@@ -1345,6 +1350,47 @@ fn windowless_root_draws_every_document_in_a_child_and_closes_exactly_the_reques
     assert!(!a.session.is_open(first_doc) && a.session.is_open(second_doc));
     assert_eq!(text(&a), "Second");
     assert_eq!(a.window_count(), 1);
+}
+
+#[test]
+fn macos_last_document_close_keeps_new_open_and_quit_available() {
+    let mut rig = Rig::windowless_on(Os::Mac);
+    let files = Arc::new(ScriptedFiles::held());
+    let host = Arc::new(craft::host::Host::builder(crate::APP).files(files.clone()).build());
+    let mut a = app("Unsaved draft").with_host(host);
+    rig.frames(&mut a, 2);
+    let viewport = a.active_viewport();
+
+    rig.close(viewport);
+    rig.frames(&mut a, 2);
+    assert_eq!(prompt(&a).as_deref(), Some("saveChanges"));
+    a.run("ui.saveChanges", json!({"answer": "cancel"})).unwrap();
+    assert_eq!(text(&a), "Unsaved draft");
+
+    rig.close(viewport);
+    rig.frames(&mut a, 2);
+    a.run("ui.saveChanges", json!({"answer": "dontSave"})).unwrap();
+    rig.frames(&mut a, 2);
+    assert!(!a.has_document() && !a.quit_requested);
+    assert_eq!(a.active_viewport(), viewport, "the empty window takes the document's place");
+
+    a.run("file.new", json!({})).unwrap();
+    assert!(a.has_document());
+    rig.close(viewport);
+    rig.frames(&mut a, 2);
+    assert!(!a.has_document() && !a.quit_requested);
+
+    let path = docx_on_disk("macos-reopen", "Reopened");
+    a.run("file.open", json!({})).unwrap();
+    rig.frame(&mut a);
+    assert!(files.answer(Picked::Paths(vec![path.clone()])).is_some(), "Open asks for a file without a document");
+    rig.frames(&mut a, 2);
+    assert!(a.has_document());
+    assert_eq!(text(&a), "Reopened");
+    std::fs::remove_dir_all(path.parent().unwrap()).ok();
+
+    a.run("ui.quit", json!({})).unwrap();
+    assert!(a.quit_requested, "Quit still ends the app");
 }
 
 /// `ui.closeWindow` says so when nothing was asked: a Save prompt is already up (spec rule 4).

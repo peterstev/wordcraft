@@ -31,6 +31,8 @@ mod simple_forms;
 pub(crate) mod style_forms;
 mod styles;
 
+#[cfg(target_os = "macos")]
+pub(crate) use customize_keyboard::recording as keyboard_recording;
 pub(crate) use find::{NOT_IN_SEARCH, SEARCH_SUGGESTIONS, find_in_navigation_pane};
 pub use forms::{CustomPropertiesForm, TableForm, TableProperties};
 #[cfg(test)]
