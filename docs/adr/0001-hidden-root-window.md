@@ -4,8 +4,9 @@ The first window an app opens is the framework's root window, and the app ends w
 used to keep it open when the user closed it with other document windows open: it switched to another
 window's document and that window disappeared, so the window the user closed stayed and a different one
 vanished (#7752). We decided instead that the root window hides (storytold/craft-libs#584) and adopts
-nothing, so the window the user closes is always the one that goes, and the app ends only when the last
-document window closes or the user quits.
+nothing, so the window the user closes is always the one that goes. On macOS, closing the last document
+leaves the Start screen available for New and Open. Quit still exits WordCraft. On other platforms,
+closing the last window also exits WordCraft.
 
 ## Considered options
 

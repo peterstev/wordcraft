@@ -212,9 +212,8 @@ impl WordApp {
     /// operation runs or only one window of several closes, else as [`Self::close_requested`].
     pub fn close_decision(&mut self) -> CloseDecision {
         if self.closing.is_none() && self.closes_a_window() {
-            // The root window's close button closes that window alone (File › Close in it, which asks
-            // about unsaved changes first); the framework leaves the root's window open on `Hold`, and
-            // the root entry moves to the window that stays.
+            // Use File › Close so the document asks about unsaved changes first. Hold the root
+            // open for the remaining window or, on macOS, the Start screen.
             let root = self.windows.root_key();
             self.close_window(root);
             CloseDecision::Hold
