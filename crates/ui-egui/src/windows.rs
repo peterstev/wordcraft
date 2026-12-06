@@ -245,9 +245,9 @@ impl WordApp {
         self.windows.viewport(ctx, key)
     }
 
-    /// Whether a close request for the root viewport closes only the window drawn there: true
-    /// while other windows are open. The root adopts another entry then, and the host keeps the
-    /// app running.
+    /// Whether the host stays running after a close request for a visible root window.
+    /// The root adopts a remaining window when there is one. On macOS it stays open
+    /// after the last document closes.
     pub fn closes_a_window(&self) -> bool {
         !self.quit_requested && (self.window_count() > 1 || (self.is_native_mac() && !self.printing.busy()))
     }
@@ -747,8 +747,8 @@ impl WordApp {
         self.status(crate::i18n::fmt(tl!("A window for “{name}” could not be opened, so that document has no window."), &[("name", &name)]));
     }
 
-    /// The close button of window `key` (not the last one): File › Close in that window, which
-    /// asks about unsaved changes first.
+    /// The close button of window `key` runs File › Close in that window and asks about
+    /// unsaved changes first.
     pub(crate) fn close_window(&mut self, key: u64) {
         if self.raise_closing().is_some() {
             return;
