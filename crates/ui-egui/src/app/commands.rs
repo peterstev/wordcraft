@@ -354,6 +354,10 @@ impl WordApp {
         let retry = matches!(id, "file.open" | "file.newFromTemplate").then(|| params.clone());
         let retry_path = retry.clone();
         let r = self.execute(id, params);
+        if id == "file.new" && r.is_ok() && self.ui.backstage {
+            self.ui.backstage = false;
+            self.canvas.focus_page_after_pass();
+        }
         if let (Err(e), Some(params)) = (&r, retry)
             && wordcraft_engine::io::needs_password(e)
         {

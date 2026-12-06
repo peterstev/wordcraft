@@ -5,8 +5,9 @@ used to keep it open when the user closed it with other document windows open: i
 window's document and that window disappeared, so the window the user closed stayed and a different one
 vanished (#7752). We decided instead that the root window hides (storytold/craft-libs#584) and adopts
 nothing, so the window the user closes is always the one that goes. On macOS, closing the last document
-leaves the Start screen available for New and Open. Quit still exits WordCraft. On other platforms,
-closing the last window also exits WordCraft.
+shows the existing File › Home screen when the Start screen preference is on. With the preference
+off, WordCraft keeps the empty window open. New opens the editor, and Quit still exits WordCraft.
+On other platforms, closing the last window also exits WordCraft.
 
 ## Considered options
 

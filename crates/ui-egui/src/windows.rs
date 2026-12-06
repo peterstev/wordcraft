@@ -255,12 +255,14 @@ impl WordApp {
     }
 
     /// Whether the host should keep running after the root window's close button is pressed.
-    /// With other windows open, the root adopts another entry. On macOS the last document closes
-    /// to the Start screen, so New and Open are still available.
+    /// With other windows open, the root adopts another entry. On macOS the app stays open
+    /// after closing the last document, so New and Open are still available.
     pub fn closes_a_window(&self) -> bool {
-        !self.quit_requested
-            && (self.window_count() > 1
-                || (self.windows.native && !self.printing.busy() && self.ctx.as_ref().is_some_and(|ctx| WindowHost::of(ctx).shell().os.is_mac())))
+        !self.quit_requested && (self.window_count() > 1 || (self.is_native_mac() && !self.printing.busy()))
+    }
+
+    pub(crate) fn is_native_mac(&self) -> bool {
+        self.windows.native && self.ctx.as_ref().is_some_and(|ctx| WindowHost::of(ctx).shell().os.is_mac())
     }
 
     /// Quit the app (the app menu's Quit): ask about every document with unsaved work, each in

@@ -441,6 +441,8 @@ fn macos_closing_the_last_document_leaves_new_open_and_quit_available() {
     let files = Arc::new(ScriptedFiles::held());
     let host = Arc::new(craft::host::Host::builder(crate::APP).files(files.clone()).build());
     let mut a = app("Unsaved draft").with_host(host);
+    a.ui.start_screen = true;
+    a.ui.backstage_page = "print".into();
     rig.frames(&mut a, 2);
 
     rig.close(ViewportId::ROOT);
@@ -448,18 +450,22 @@ fn macos_closing_the_last_document_leaves_new_open_and_quit_available() {
     assert_eq!(prompt(&a).as_deref(), Some("saveChanges"));
     a.run("ui.saveChanges", json!({"answer": "cancel"})).unwrap();
     assert_eq!(text(&a), "Unsaved draft");
+    assert!(!a.ui.backstage);
 
     rig.close(ViewportId::ROOT);
     rig.frame(&mut a);
     a.run("ui.saveChanges", json!({"answer": "dontSave"})).unwrap();
     rig.frames(&mut a, 2);
-    assert!(!a.has_document() && !a.quit_requested, "closing the last document returns to Start");
+    assert!(!a.has_document() && !a.quit_requested);
+    assert!(a.ui.backstage && a.ui.backstage_page == "home", "the red close button returns to File › Home");
 
     a.run("file.new", json!({})).unwrap();
-    assert!(a.has_document());
-    rig.close(ViewportId::ROOT);
+    rig.frame(&mut a);
+    assert!(a.has_document() && !a.ui.backstage, "New opens the editor from File › Home");
+    a.run("file.close", json!({})).unwrap();
     rig.frame(&mut a);
     assert!(!a.has_document() && !a.quit_requested);
+    assert!(a.ui.backstage && a.ui.backstage_page == "home", "File › Close also returns to Home");
 
     let path = docx_on_disk("macos-reopen", "Reopened");
     a.run("file.open", json!({})).unwrap();
@@ -467,11 +473,38 @@ fn macos_closing_the_last_document_leaves_new_open_and_quit_available() {
     assert!(files.answer(Picked::Paths(vec![path.clone()])).is_some(), "Open asks for a file from Start");
     rig.frames(&mut a, 2);
     assert_eq!(text(&a), "Reopened");
+    assert!(!a.ui.backstage);
+
+    a.run("text.insert", json!({"text": "Saved edit"})).unwrap();
+    let edited = text(&a);
+    rig.close(ViewportId::ROOT);
+    rig.frame(&mut a);
+    assert_eq!(prompt(&a).as_deref(), Some("saveChanges"));
+    a.run("ui.saveChanges", json!({"answer": "save"})).unwrap();
+    rig.frames(&mut a, 2);
+    assert!(!a.has_document() && !a.quit_requested);
+    assert!(a.ui.backstage && a.ui.backstage_page == "home", "Save also returns to Home after closing");
+    a.run("file.open", json!({"path": path.to_string_lossy()})).unwrap();
+    assert_eq!(text(&a), edited, "Save wrote the edits before closing");
     std::fs::remove_dir_all(path.parent().unwrap()).ok();
 
     assert!(a.quit(), "explicit Quit still ends the app");
     assert!(a.quit_requested);
     assert!(matches!(a.close_decision(), craft::ui::shell::embed::CloseDecision::Close));
+}
+
+#[test]
+fn macos_last_document_close_respects_the_start_screen_preference() {
+    let mut rig = Rig::on(Os::Mac);
+    let mut a = WordApp::new(Session::new(wordcraft_doc::Document::new()), Services::default());
+    a.ui.start_screen = false;
+    rig.frames(&mut a, 2);
+
+    rig.close(ViewportId::ROOT);
+    rig.frames(&mut a, 2);
+
+    assert!(!a.has_document() && !a.quit_requested);
+    assert!(!a.ui.backstage, "closing the last document keeps the empty editor when Start is disabled");
 }
 
 /// #3274: a programmatic `file.close` on a document shown in two windows closes the window
