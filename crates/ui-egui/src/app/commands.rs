@@ -434,8 +434,11 @@ impl WordApp {
         // Opening a file, or a new document from a template, reads a file that may be protected.
         let retry = matches!(id, "file.open" | "file.newFromTemplate").then(|| params.clone());
         let retry_path = retry.clone();
+        // A named open (including Open Recent) and New reveal the editor once they succeed.
+        // Open without a path leaves File open while the picker is waiting for an answer.
+        let reveal_editor = id == "file.new" || (id == "file.open" && params.get("path").and_then(Value::as_str).is_some());
         let r = self.execute(id, params);
-        if id == "file.new" && r.is_ok() && self.ui.backstage {
+        if reveal_editor && r.is_ok() && self.ui.backstage {
             self.ui.backstage = false;
             self.canvas.focus_page_after_pass();
         }

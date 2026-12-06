@@ -296,8 +296,13 @@ mod appkit {
         let direct = matches!(id, "file.new" | "file.open");
         let document_shortcut = matches!(id, "file.new" | "file.open" | "file.close" | "file.save" | "file.saveAs" | "file.print" | "edit.find")
             && command.params.is_null();
-        let shortcut =
-            if document_shortcut || field_key(id).is_some() || document_format(id) { keymap.and_then(|map| map.shown_chord(&command)) } else { None };
+        let shortcut = if let Some(chord) = field_shortcut(id) {
+            Some(chord)
+        } else if document_shortcut || document_format(id) {
+            keymap.and_then(|map| map.shown_chord(&command))
+        } else {
+            None
+        };
         let mut item = Item::new(command, tr(label)).english(label);
         item.layout_shortcut = direct;
         item.shortcut = shortcut;
@@ -391,7 +396,7 @@ mod appkit {
         }
     }
 
-    fn update_model(bar: &mut Tracked<MenuBar>, app: &WordApp, keymap: Option<&Keymap>, typing: bool) {
+    fn update_model(bar: &mut Tracked<MenuBar>, app: &WordApp, typing: bool) {
         let picker_open = app.file_dialog_open();
         apply_state(bar, |command| {
             if picker_open {
@@ -402,9 +407,8 @@ mod appkit {
             // key handling rather than using the document's selection and undo history.
             let enabled = if typing && document_format(&command.id) {
                 false
-            } else if let Some(key) = field_key(&command.id).filter(|_| typing) {
-                let mods = Mods { shift: command.id == "edit.redo", ..Mods::CMD };
-                keymap.and_then(|keys| keys.shown_chord(command)) == Some(Chord::new(mods, key))
+            } else if typing && field_shortcut(&command.id).is_some() {
+                true
             } else {
                 available(app, command)
             };
@@ -412,15 +416,16 @@ mod appkit {
         });
     }
 
-    fn field_key(id: &str) -> Option<Key> {
-        Some(match id {
+    fn field_shortcut(id: &str) -> Option<Chord> {
+        let key = match id {
             "edit.undo" | "edit.redo" => Key::Z,
             "edit.cut" => Key::X,
             "edit.copy" => Key::C,
             "edit.paste" => Key::V,
             "select.all" => Key::A,
             _ => return None,
-        })
+        };
+        Some(Chord::new(Mods { shift: id == "edit.redo", ..Mods::CMD }, key))
     }
 
     fn modal_rules() -> ModalRules {
@@ -461,7 +466,7 @@ mod appkit {
             let tr = |s| i18n::tr(lang, s).to_owned();
             let keymap = commands::keymap(ctx);
             let mut bar = Tracked::new(model(&tr, app, keymap.as_deref()));
-            update_model(&mut bar, app, keymap.as_deref(), false);
+            update_model(&mut bar, app, false);
             let native = craft::menu::mac::install(ctx, &layout(&bar, &tr, &|chord| shortcut_holder(ctx, chord)).bar);
             let Some(mut native) = native else {
                 log::warn!("the WordCraft application menu could not be installed");
@@ -486,7 +491,7 @@ mod appkit {
                 }
                 if command.id == MINIMIZE {
                     host.act(host.key_window(), WindowAction::Minimize);
-                } else if !(typing && (field_key(&command.id).is_some() || document_format(&command.id))) && available(app, &command) {
+                } else if !(typing && (field_shortcut(&command.id).is_some() || document_format(&command.id))) && available(app, &command) {
                     app.run_native_menu_command(ctx, command);
                 }
             }
@@ -502,7 +507,7 @@ mod appkit {
                 self.recent.clone_from(&app.ui.recent);
                 self.keymap_generation = generation;
             }
-            update_model(&mut self.bar, app, keymap.as_deref(), typing);
+            update_model(&mut self.bar, app, typing);
             for clash in self.native.sync_with(&(&self.bar, generation), || layout(&self.bar, &tr, &|chord| shortcut_holder(ctx, chord))) {
                 log::warn!("application menu: {clash:?}");
             }

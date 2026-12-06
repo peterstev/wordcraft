@@ -1497,6 +1497,7 @@ fn macos_last_document_close_keeps_new_open_and_quit_available() {
     assert!(a.ui.backstage && a.ui.backstage_page == "home", "Save also returns to Home after closing");
     a.run("file.open", json!({"path": path.to_string_lossy()})).unwrap();
     assert_eq!(text(&a), edited, "Save wrote the edits before closing");
+    assert!(!a.ui.backstage, "a named Open from Home reveals the editor");
     std::fs::remove_dir_all(path.parent().unwrap()).ok();
 
     assert!(a.quit(), "explicit Quit still ends the app");
