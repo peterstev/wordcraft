@@ -495,8 +495,12 @@ mod appkit {
                     app.run_native_menu_command(ctx, command);
                 }
             }
-            self.native.set_gate(gate(app, typing));
+            self.sync(app, ctx);
+        }
 
+        pub(crate) fn sync(&mut self, app: &mut WordApp, ctx: &egui::Context) {
+            let typing = WindowHost::of(ctx).typing();
+            self.native.set_gate(gate(app, typing));
             let lang = i18n::Lang::from_pref(&app.ui.language);
             let tr = |s| i18n::tr(lang, s).to_owned();
             let keymap = commands::keymap(ctx);

@@ -108,6 +108,11 @@ impl App {
         }
         self.app.ui(ui);
         self.panels.pump_with(self.app.dialog_host_mut(), frame);
+        #[cfg(target_os = "macos")]
+        if let Some(menu) = &mut self.native_menu {
+            // Drawing can switch the active window or dismiss its dialog after root logic ran.
+            menu.sync(&mut self.app, ui.ctx());
+        }
     }
 
     /// Everything that must happen before the process ends, whichever way the window closes.
@@ -1357,6 +1362,26 @@ mod smoke {
         assert!(item("file.new").enabled);
         assert!(item("file.open").enabled);
         assert!(!item("file.save").enabled);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_menu_reenables_save_in_the_pass_that_dismisses_a_dialog() {
+        let mut run = Run::new();
+        run.app.app.run("text.insert", json!({"text": "Unsaved edit"})).unwrap();
+        let fake = native_menu::FakeBackend::default();
+        let synced = fake.synced.clone();
+        run.app.native_menu = Some(native_menu::AppMenu::with_backend(fake, &run.app.app));
+        let can_save = || synced.borrow().last().unwrap().items().iter().any(|item| item.command.id == "file.save" && item.enabled);
+
+        run.app.app.run("ui.dialog", json!({"name": "paragraph"})).unwrap();
+        run.settle();
+        assert!(!can_save(), "the Paragraph dialog owns the input");
+
+        let escape = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        run.step(vec![escape]);
+        assert!(!run.app.app.dialog_host_mut().shows_modal(), "Escape dismisses Paragraph");
+        assert!(can_save(), "the edited document's menu is available as soon as the dialog closes");
     }
 
     /// With a modal dialog open, Quit stays enabled and ⌘Q / menu Quit still run `ui.quit`:
