@@ -165,7 +165,7 @@ pub(crate) const INSERT: &[Entry] = &[
     Sep,
     Cmd("insert.textBox"),
     Cmd("insert.dropCap"),
-    Cmd("insert.dateTime"),
+    dialog!("dateTime", "Date & Time"),
     dialog!("field", "Field…"),
     Cmd("insert.object"),
     Sep,
@@ -806,6 +806,24 @@ mod tests {
                 assert!(serde_json::from_str::<serde_json::Value>(p).is_ok(), "{p}");
             }
         }
+    }
+
+    #[test]
+    fn date_and_time_opens_the_format_dialog_before_inserting() {
+        use wordcraft_ui_egui::{Services, WordApp};
+
+        let (command, params) = INSERT
+            .iter()
+            .find_map(|entry| match entry {
+                Entry::With(command, params, "Date & Time") => Some((*command, *params)),
+                _ => None,
+            })
+            .expect("the Insert menu offers Date & Time");
+        let mut app = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), Services::default());
+        app.logic(&egui::Context::default());
+        app.run(command, serde_json::from_str(params).unwrap()).unwrap();
+        assert!(app.dialog_host_mut().open_dialogs().iter().any(|dialog| dialog.key.as_deref() == Some("dateTime")));
+        assert!(!app.session.dirty);
     }
 
     /// Every item does something on a sample document, as its ribbon button would: no command
