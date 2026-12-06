@@ -608,9 +608,8 @@ impl Session {
         }
     }
 
-    /// Whether the active document is a blank one nobody has used: no file and no name, never
-    /// changed, nothing to undo or redo and no text. Opening a file replaces such a document
-    /// rather than opening beside it.
+    /// Whether the active document is a blank one nobody has used: no file, name or attached
+    /// template, never changed, nothing to undo or redo and no text. Opening a file replaces it.
     pub fn is_untouched_blank(&self) -> bool {
         self.used_because().is_none()
     }
@@ -623,6 +622,8 @@ impl Session {
             Some("it has a name")
         } else if self.dirty {
             Some("it has unsaved changes")
+        } else if self.doc.settings.attached_template.is_some() {
+            Some("it has an attached template")
         } else if !self.history.is_empty() || !self.redo.is_empty() {
             Some("it has undo or redo steps")
         } else if self.rev != self.made_rev {

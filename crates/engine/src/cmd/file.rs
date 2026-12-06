@@ -355,7 +355,6 @@ pub(crate) fn new_from_template(s: &mut Session, v: &Value) -> CmdResult {
     } else {
         s.add_document(doc);
     }
-    s.dirty = true;
     sel_result(s)
 }
 
