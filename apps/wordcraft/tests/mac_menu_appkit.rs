@@ -1,5 +1,5 @@
 //! The macOS menu bar as AppKit sees it, on the main thread (`harness = false`): install it through
-//! the real muda backend (`src/native_menu.rs`) and read NSApp back. The Window menu must be NSApp's
+//! the shared native backend used by WordCraft and read NSApp back. The Window menu must be NSApp's
 //! `windowsMenu`: that is where macOS adds Move & Resize, Fill and Center, the targets of the system
 //! window tiling shortcuts (Fn+Ctrl+arrows, Fn+F), and lists the open windows.
 
@@ -18,12 +18,31 @@ fn main() {
     let nsapp = NSApplication::sharedApplication(mtm);
     nsapp.finishLaunching();
 
+    use craft::ui::shell::embed;
+    use craft::ui::testing::Frames;
+
     let ctx = egui::Context::default();
+    let spec =
+        craft::ui::InstallSpec::new(craft::host::target::ShellInfo::current(), std::sync::Arc::new(craft::ui::testing::windows::FakeSystem::new()))
+            .clipboard(craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::MemoryClipboard::default()));
+    embed::install(&ctx, spec, &wordcraft_ui_egui::ui_fonts(wordcraft_ui_egui::i18n::current())).unwrap();
+    let mut frames = Frames::over(ctx.clone());
+    frames.screen(egui::vec2(1440.0, 920.0));
     let mut app =
         wordcraft_ui_egui::WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), wordcraft_ui_egui::Services::default());
-    app.logic(&ctx);
-    let mut menu = None;
-    native_menu::NativeMenu::frame(&mut menu, &mut app, &ctx);
+    for _ in 0..3 {
+        embed::before_input(&ctx, |out| app.frame_input(out));
+        frames.frame_without_input(Vec::new(), |ui| {
+            app.logic(&ctx);
+            app.ui(ui);
+        });
+    }
+    let mut menu = native_menu::AppMenu::install(&ctx, &app).expect("install the native menu");
+    fn update(menu: &mut native_menu::AppMenu, app: &mut wordcraft_ui_egui::WordApp, ctx: &egui::Context) {
+        menu.poll(ctx);
+        menu.update(app, ctx);
+    }
+    update(&mut menu, &mut app, &ctx);
 
     let bar = nsapp.mainMenu().expect("a main menu");
     let tops: Vec<String> = (0..bar.numberOfItems()).filter_map(|i| bar.itemAtIndex(i)?.submenu()).map(|m| m.title().to_string()).collect();
@@ -70,13 +89,13 @@ fn main() {
     app.run("text.insert", serde_json::json!({"text":"Keep this writing"})).unwrap();
     let (quit, _) = item(&application, "Quit WordCraft");
     application.performActionForItemAtIndex(quit);
-    native_menu::NativeMenu::frame(&mut menu, &mut app, &ctx);
+    update(&mut menu, &mut app, &ctx);
     assert!(!app.quit_requested, "dirty documents must not quit immediately");
-    assert!(app.modal_open(), "Quit shows Save Changes");
+    assert!(app.dialog_host_mut().shows_modal(), "Quit shows Save Changes");
     assert!(!item(&application, "Settings…").1.isEnabled(), "Settings cannot replace the save prompt");
-    assert!(item(&edit, "Copy").1.isEnabled(), "dialog text editing remains available");
+    assert!(item(&application, "Quit WordCraft").1.isEnabled(), "Quit remains available in dialogs");
     app.run("ui.saveChanges", serde_json::json!({"answer":"cancel"})).unwrap();
-    native_menu::NativeMenu::frame(&mut menu, &mut app, &ctx);
+    update(&mut menu, &mut app, &ctx);
     assert!(!app.quit_requested);
     assert!(app.session.dirty);
     assert!(item(&application, "Settings…").1.isEnabled());
@@ -90,21 +109,16 @@ fn main() {
         ui.add(egui::TextEdit::singleline(&mut field).id(field_id)).request_focus();
     })
     .drop_without_applying_deltas();
-    for title in ["Select All", "Cut", "Undo", "Redo"] {
-        let (index, _) = item(&edit, title);
+    update(&mut menu, &mut app, &ctx);
+    for (title, expected) in [("Select All", "Search terms"), ("Cut", ""), ("Undo", "Search terms"), ("Redo", "")] {
+        let (index, row) = item(&edit, title);
+        assert!(row.isEnabled(), "{title} is available to a focused field");
         edit.performActionForItemAtIndex(index);
-        native_menu::NativeMenu::frame(&mut menu, &mut app, &ctx);
-        let events = std::mem::take(&mut menu.as_mut().unwrap().input);
-        assert!(!events.is_empty(), "{title} reaches the focused field");
-        let mut raw = egui::RawInput::default();
-        app.route_input(&ctx, &mut raw, events);
-        ctx.run_ui(raw, |ui| {
+        update(&mut menu, &mut app, &ctx);
+        frames.frame_without_input(Vec::new(), |ui| {
             ui.add(egui::TextEdit::singleline(&mut field).id(field_id));
-        })
-        .drop_without_applying_deltas();
-        if title == "Undo" {
-            assert_eq!(field, "Search terms", "Undo targets the focused field");
-        }
+        });
+        assert_eq!(field, expected, "{title} targets the focused field");
     }
     assert!(field.is_empty(), "Cut changes the focused field");
     assert_eq!(app.session.doc.plain_text(wordcraft_doc::StoryRef::Body), original);
@@ -113,7 +127,7 @@ fn main() {
     fn check_field_formatting(
         ctx: &egui::Context,
         app: &mut wordcraft_ui_egui::WordApp,
-        menu: &mut Option<native_menu::NativeMenu>,
+        menu: &mut native_menu::AppMenu,
         format: &NSMenu,
         field_id: egui::Id,
         field: &mut String,
@@ -123,7 +137,7 @@ fn main() {
         app.run("select.text", serde_json::json!({"text":"Keep this writing"})).unwrap();
         for title in ["Bold", "Italic", "Underline"] {
             ctx.memory_mut(|m| m.surrender_focus(field_id));
-            native_menu::NativeMenu::frame(menu, app, ctx);
+            update(menu, app, ctx);
             let (index, entry) = item(format, title);
             assert!(entry.isEnabled(), "{title} available for the document");
             let before = serde_json::to_value(&app.session.doc).unwrap();
@@ -133,17 +147,17 @@ fn main() {
             })
             .drop_without_applying_deltas();
             assert!(ctx.text_edit_focused());
-            native_menu::NativeMenu::frame(menu, app, ctx);
+            update(menu, app, ctx);
             assert_eq!(serde_json::to_value(&app.session.doc).unwrap(), before, "queued {title} must respect field focus");
             assert!(!entry.isEnabled(), "{title} disabled while a field owns the keyboard");
             format.performActionForItemAtIndex(index);
-            native_menu::NativeMenu::frame(menu, app, ctx);
+            update(menu, app, ctx);
             assert_eq!(serde_json::to_value(&app.session.doc).unwrap(), before);
             ctx.memory_mut(|m| m.surrender_focus(field_id));
-            native_menu::NativeMenu::frame(menu, app, ctx);
+            update(menu, app, ctx);
             assert!(entry.isEnabled());
             format.performActionForItemAtIndex(index);
-            native_menu::NativeMenu::frame(menu, app, ctx);
+            update(menu, app, ctx);
             assert_ne!(serde_json::to_value(&app.session.doc).unwrap(), before, "{title} still formats the document");
             app.run("edit.undo", serde_json::json!({})).unwrap();
         }

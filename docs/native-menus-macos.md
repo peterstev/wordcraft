@@ -5,11 +5,12 @@ Tools, Table, Window, and Help menus. Commands use the existing editor dispatch,
 including document dialogs and unsaved-change checks. Open Recent follows the
 editor's recent documents. Window and Help are registered with AppKit.
 
-The implementation builds on [#4303](https://github.com/storytold/wordcraft/pull/4303)
-by @piyushgoel2808, at `a2f1240f257c730e86262a58c227d81f3b848dbb`.
-That contribution supplies the menu definitions, localization, recent files,
-guarded Quit, and viewport input bridge. This version adds native key equivalents,
-focused-field Undo/Redo, Settings, and modal-dialog guards.
+The menu definitions and shortcut policy come from [#4303](https://github.com/storytold/wordcraft/pull/4303)
+by @piyushgoel2808 and the focused-input contribution by @dwchal. They use the
+shared Craft native menu implementation and its focused-window input dispatch.
+
+Closing the last document keeps the app open. File › Home appears if the Start
+screen preference is on. The native New and Open actions remain available.
 
 | Action | Default native shortcut |
 | --- | --- |
@@ -32,9 +33,8 @@ Document actions are disabled while a modal dialog is open, so Settings or Open
 cannot replace a Save Changes prompt. Quit checks all unsaved documents through
 the existing close cascade. Native menu actions target the active document window.
 Bold, Italic, and Underline are disabled while a text field owns the keyboard,
-including fields in other document windows. Before routing new input, pending
-events for a different or closed window are discarded so they cannot reach
-another document.
+including fields in other document windows. The shared menu driver routes input
+through the runtime's window host.
 
 The editor and dialogs still use egui. Some menu-only strings fall back to English.
 The Services submenu is registered, but full document Services support is outside
@@ -50,6 +50,5 @@ focused egui field while checking that the document behind it is unchanged. It
 also checks that queued Bold, Italic, and Underline respect field focus and that
 formatting works again after focus leaves the field.
 
-`cargo test -p wordcraft-ui-egui --lib windows::tests` includes a regression that
-routes menu input to a separate document window without changing the first one,
-plus regressions for undrained input across window switches and closing a window.
+`cargo test -p wordcraft-ui-egui --lib windows::tests` includes the macOS last-document
+regressions for both Start screen settings, Save Changes, New, Open, and Quit.

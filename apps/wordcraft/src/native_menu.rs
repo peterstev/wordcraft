@@ -1,17 +1,5 @@
-//! The macOS menu bar: WordCraft, File, Edit, View, Go, Insert, Format, Tools, Table, Window and Help,
-//! as native menus, the way Word for Mac lays them out.
-//!
-//! Every item runs a registered command through `WordApp::run`, the path the ribbon and the
-//! keyboard take (so "Save changes?" prompts, input dialogs and clipboard handling all apply), or,
-//! for Cut / Copy / Paste / Select All, feeds egui the input events the keyboard would have. Items
-//! expose native key equivalents for common commands. Editing actions feed the focused egui
-//! widget, so Undo and clipboard shortcuts also work in search fields and dialogs.
-//!
-//! Quit routes through `Action::Quit` -> `WordApp::quit` so unsaved changes prompt the user
-//! before exiting, protecting against accidental closure on Command-Q (#4295).
-//!
-//! The item list is plain data (tested on every platform against the registry); the AppKit part
-//! is macOS only.
+//! The macOS menu catalog from #4303, backed by the shared Craft native menu.
+//! Menu declarations are tested against WordCraft's command registry.
 
 /// One item of a menu.
 #[derive(Clone, Copy, Debug)]
@@ -21,21 +9,11 @@ pub(crate) enum Entry {
     Cmd(&'static str),
     /// A command with parameters (JSON) under its own label.
     With(&'static str, &'static str, &'static str),
-    /// Keyboard-equivalent input for egui.
-    Input(InputKind, &'static str),
+    /// A command whose standard shortcut also edits a focused text field.
+    Input(&'static str, &'static str),
     /// File ▸ Open Recent.
     Recent,
     Sep,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum InputKind {
-    Undo,
-    Redo,
-    Cut,
-    Copy,
-    Paste,
-    SelectAll,
 }
 
 use Entry::{Cmd, Input, Recent, Sep, With};
@@ -74,17 +52,17 @@ pub(crate) const FILE: &[Entry] = &[
 ];
 
 pub(crate) const EDIT: &[Entry] = &[
-    Input(InputKind::Undo, "Undo"),
-    Input(InputKind::Redo, "Redo"),
+    Input("edit.undo", "Undo"),
+    Input("edit.redo", "Redo"),
     Cmd("edit.repeat"),
     Sep,
-    Input(InputKind::Cut, "Cut"),
-    Input(InputKind::Copy, "Copy"),
-    Input(InputKind::Paste, "Paste"),
+    Input("edit.cut", "Cut"),
+    Input("edit.copy", "Copy"),
+    Input("edit.paste", "Paste"),
     Cmd("edit.pasteSpecial"),
     Cmd("edit.pasteText"),
     Cmd("edit.pasteMerge"),
-    Input(InputKind::SelectAll, "Select All"),
+    Input("select.all", "Select All"),
     Sep,
     Cmd("edit.formatPainter"),
     Sep,
@@ -264,9 +242,6 @@ pub(crate) const TABLE: &[Entry] = &[
 
 pub(crate) const HELP: &[Entry] = &[Cmd("tools.search")];
 
-pub(crate) const ABOUT: Entry = With("ui.dialog", r#"{"name":"about"}"#, "About WordCraft");
-pub(crate) const SETTINGS: Entry = With("ui.backstage", r#"{"value":true,"page":"options"}"#, "Settings…");
-
 /// The menus after the application menu, with their (catalog) titles.
 pub(crate) const MENUS: [(&str, &[Entry]); 10] = [
     ("File", FILE),
@@ -277,491 +252,292 @@ pub(crate) const MENUS: [(&str, &[Entry]); 10] = [
     ("Format", FORMAT),
     ("Tools", TOOLS),
     ("Table", TABLE),
-    ("Window", &[]),
+    ("Window", &[Cmd("view.newWindow"), Cmd("view.arrangeAll")]),
     ("Help", HELP),
 ];
 
 #[cfg(target_os = "macos")]
-pub(crate) use bar::NativeMenu;
+pub(crate) use appkit::AppMenu;
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use appkit::FakeBackend;
 
 #[cfg(target_os = "macos")]
-mod bar {
-    use std::str::FromStr;
-    use std::sync::mpsc::{Receiver, Sender, channel};
-
-    use muda::accelerator::Accelerator;
-    use muda::{IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
-    use serde_json::{Value, json};
+mod appkit {
+    use super::{Entry, MENUS};
+    use craft::keymap::{Chord, Key, Keymap, Mods};
+    use craft::menu::{
+        Builtin, CommandRef, Gate, Item, ItemRole, ItemState, Layout, LayoutOptions, Menu, MenuBar, MenuRole, ModalRules, NativeMenu, Node,
+        apply_state, mac_layout,
+    };
+    use craft::ui::contract::Tracked;
+    use craft::ui::runtime::{
+        commands::{self, CommandSet as _},
+        windows::{WindowAction, WindowHost},
+    };
+    use serde_json::json;
     use wordcraft_ui_egui::{WordApp, i18n};
 
-    use super::{ABOUT, Entry, InputKind, MENUS, SETTINGS};
+    const APP_NAME: &str = "WordCraft";
+    const QUIT: &str = "Quit WordCraft";
+    const MINIMIZE: &str = "ui.minimize";
 
-    #[derive(Clone, Debug)]
-    enum Action {
-        Run(&'static str, Value),
-        Input(InputKind),
-        Open(String),
-        /// Standard macOS Hide (⌘H).
-        Hide,
-        /// Standard macOS Minimize (⌘M).
-        Minimize,
-        /// WordCraft ▸ Quit WordCraft, with save check before exit (#4295).
-        Quit,
-    }
-
-    struct Tracked {
-        item: MenuItem,
-        action: Action,
-        accelerator: Option<Accelerator>,
-        enabled: bool,
-    }
-
-    pub(crate) struct NativeMenu {
-        /// Kept alive: AppKit holds the menu only while muda's handles exist.
-        _menu: Menu,
-        _submenus: Vec<Submenu>,
-        ctx: egui::Context,
-        events: Receiver<MenuEvent>,
-        actions: Vec<(muda::MenuId, Action)>,
-        tracked: Vec<Tracked>,
-        recent: Option<Submenu>,
-        recent_paths: Option<Vec<String>>,
-        seq: u64,
-        /// The interface language (its code) the labels are in.
-        lang: &'static str,
-        /// Input events for the next frame's `raw_input_hook`.
-        pub(crate) input: Vec<egui::Event>,
-    }
-
-    /// A translated label via the shared i18n catalog.
-    fn t(s: &str) -> &str {
-        i18n::t(s)
-    }
-
-    /// Append an item, reporting backend failures without closing the editor.
-    fn append(menu: &Submenu, item: &dyn IsMenuItem) {
-        if let Err(e) = menu.append(item) {
-            log::warn!("native menu: {e}");
-        }
-    }
-
-    /// Resolve a command's translated label, retaining its id as a fallback.
-    fn label(id: &str, app: &WordApp) -> String {
-        app.session.registry.get(id).map_or_else(|| id.to_owned(), |s| t(s.label).to_owned())
-    }
-
-    impl NativeMenu {
-        /// Allocate a stable event identifier within this menu installation.
-        fn next_id(&mut self) -> String {
-            self.seq = self.seq.saturating_add(1);
-            format!("wordcraft.{}", self.seq)
-        }
-
-        /// Add an action and track its enablement and configurable shortcut.
-        fn add(&mut self, menu: &Submenu, text: &str, action: Action, app: &WordApp) {
-            let accelerator = accelerator(&self.ctx, &action);
-            let enabled = action_enabled(&self.ctx, &action, app, false);
-            let item = MenuItem::with_id(self.next_id(), text, enabled, accelerator);
-            self.actions.push((item.id().clone(), action.clone()));
-            self.tracked.push(Tracked { item: item.clone(), action, enabled, accelerator });
-            append(menu, &item);
-        }
-
-        /// Materialize a declarative menu entry using the current command registry.
-        fn entry(&mut self, menu: &Submenu, e: Entry, app: &WordApp) {
-            match e {
-                Entry::Cmd(id) => {
-                    // A command this version doesn't have is left out.
-                    if app.session.registry.get(id).is_some() || id.starts_with("ui.") {
-                        self.add(menu, &label(id, app), Action::Run(id, json!({})), app);
-                    }
-                }
-                Entry::With(id, params, text) => {
-                    let params = serde_json::from_str(params).unwrap_or_else(|_| json!({}));
-                    self.add(menu, t(text), Action::Run(id, params), app);
-                }
-                Entry::Input(kind, text) => self.add(menu, t(text), Action::Input(kind), app),
-                Entry::Recent => {
-                    let sub = Submenu::new(t("Open Recent"), false);
-                    append(menu, &sub);
-                    self.recent = Some(sub);
-                }
-                Entry::Sep => append(menu, &PredefinedMenuItem::separator()),
+    fn menu_item(entry: Entry, app: &WordApp, tr: &dyn Fn(&'static str) -> String, keymap: Option<&Keymap>) -> Option<Node> {
+        let (command, label) = match entry {
+            Entry::Cmd(id) => {
+                let label = app.session.registry.get(id)?.label;
+                (CommandRef::new(id), label)
             }
-        }
-
-        /// Build the menu bar and install it. `None` off the main thread. `events` is the previous
-        /// bar's channel: muda takes the click handler only once per process.
-        fn install(app: &WordApp, ctx: &egui::Context, events: Option<Receiver<MenuEvent>>) -> Option<Self> {
-            objc2::MainThreadMarker::new()?;
-            let events = events.unwrap_or_else(|| {
-                let (tx, rx) = channel::<MenuEvent>();
-                set_handler(tx, ctx.clone());
-                rx
-            });
-            let menu = Menu::new();
-            let mut me = Self {
-                _menu: menu.clone(),
-                _submenus: Vec::new(),
-                ctx: ctx.clone(),
-                events,
-                actions: Vec::new(),
-                tracked: Vec::new(),
-                recent: None,
-                recent_paths: None,
-                seq: 0,
-                lang: i18n::current().code(),
-                input: Vec::new(),
-            };
-
-            let app_menu = Submenu::new("WordCraft", true);
-            me.entry(&app_menu, ABOUT, app);
-            append(&app_menu, &PredefinedMenuItem::separator());
-            me.entry(&app_menu, SETTINGS, app);
-            append(&app_menu, &PredefinedMenuItem::separator());
-            append(&app_menu, &PredefinedMenuItem::services(Some(t("Services"))));
-            append(&app_menu, &PredefinedMenuItem::separator());
-            me.add(&app_menu, t("Hide WordCraft"), Action::Hide, app);
-            append(&app_menu, &PredefinedMenuItem::hide_others(Some(t("Hide Others"))));
-            append(&app_menu, &PredefinedMenuItem::show_all(Some(t("Show All"))));
-            append(&app_menu, &PredefinedMenuItem::separator());
-
-            // Never use AppKit's predefined Quit: it bypasses unsaved-document protection.
-            me.add(&app_menu, t("Quit WordCraft"), Action::Quit, app);
-
-            let mut subs = vec![app_menu];
-
-            for (title, entries) in MENUS {
-                let sub = Submenu::new(t(title), true);
-                if title == "Window" {
-                    me.add(&sub, t("Minimize"), Action::Minimize, app);
-                    append(&sub, &PredefinedMenuItem::maximize(Some(t("Zoom"))));
-                    append(&sub, &PredefinedMenuItem::separator());
-                    append(&sub, &PredefinedMenuItem::fullscreen(Some(t("Enter Full Screen"))));
-                    append(&sub, &PredefinedMenuItem::separator());
-                    append(&sub, &PredefinedMenuItem::bring_all_to_front(Some(t("Bring All to Front"))));
-                }
-                for e in entries {
-                    me.entry(&sub, *e, app);
-                }
-                subs.push(sub);
-            }
-            for s in &subs {
-                if let Err(e) = menu.append(s) {
-                    log::warn!("native menu: {e}");
-                }
-            }
-            menu.init_for_nsapp();
-            if let Some(w) = subs.iter().find(|s| s.text() == t("Window")) {
-                w.set_as_windows_menu_for_nsapp();
-            }
-            if let Some(h) = subs.last() {
-                h.set_as_help_menu_for_nsapp();
-            }
-            me._submenus = subs;
-            Some(me)
-        }
-
-        /// Each frame: build (or, after a language change, rebuild) the bar, run what was chosen,
-        /// and bring enablement and Open Recent up to date.
-        pub(crate) fn frame(slot: &mut Option<Self>, app: &mut WordApp, ctx: &egui::Context) {
-            if ctx.with_plugin(|_: &mut TextFieldFocus| ()).is_none() {
-                ctx.add_plugin(TextFieldFocus::default());
-            }
-            if slot.as_ref().is_none_or(|m| m.lang != i18n::current().code()) {
-                let events = slot.take().map(|m| m.events);
-                *slot = Self::install(app, ctx, events);
-            }
-            let Some(me) = slot.as_mut() else { return };
-            while let Ok(e) = me.events.try_recv() {
-                let Some(action) = me.actions.iter().find(|(id, _)| id == e.id()).map(|(_, a)| a.clone()) else { continue };
-                if !action_enabled(ctx, &action, app, text_field_focused(ctx, app.active_viewport())) {
-                    continue;
-                }
-                match action {
-                    Action::Run(id, params) => {
-                        if let Err(err) = app.run(id, params) {
-                            app.status(err);
-                        }
-                    }
-                    Action::Open(path) => {
-                        if let Err(err) = app.run("file.open", json!({"path": path})) {
-                            app.status(err);
-                        }
-                    }
-                    Action::Hide => {
-                        if let Some(mtm) = objc2::MainThreadMarker::new() {
-                            objc2_app_kit::NSApplication::sharedApplication(mtm).hide(None);
-                        }
-                    }
-                    Action::Minimize => ctx.send_viewport_cmd_to(app.active_viewport(), egui::ViewportCommand::Minimized(true)),
-                    Action::Quit => {
-                        app.quit();
-                    }
-                    Action::Input(kind) => {
-                        // Document undo uses its registry; text fields keep egui's local undo.
-                        if app.canvas.focused(ctx) && !app.modal_open() && matches!(kind, InputKind::Undo | InputKind::Redo) {
-                            let id = if kind == InputKind::Undo { "edit.undo" } else { "edit.redo" };
-                            if let Err(err) = app.run(id, json!({})) {
-                                app.status(err);
-                            }
-                            continue;
-                        }
-                        let events = input_events(ctx, kind);
-                        if events.is_empty() {
-                            // Paste with no text on the clipboard (a picture): the ribbon's Paste,
-                            // which reads pictures, HTML and RTF itself (#45, #584, #687).
-                            if app.canvas.focused(ctx)
-                                && !app.modal_open()
-                                && let Err(err) = app.run("edit.paste", json!({}))
-                            {
-                                app.status(err);
-                            }
-                        } else {
-                            me.input.extend(events);
-                        }
-                    }
-                }
-                ctx.request_repaint();
-            }
-            let field_focused = text_field_focused(ctx, app.active_viewport());
-            for t in &mut me.tracked {
-                let enabled = action_enabled(ctx, &t.action, app, field_focused);
-                if enabled != t.enabled {
-                    t.item.set_enabled(enabled);
-                    t.enabled = enabled;
-                }
-                let accelerator = accelerator(ctx, &t.action);
-                if accelerator != t.accelerator {
-                    if let Err(err) = t.item.set_accelerator(accelerator) {
-                        log::warn!("native menu shortcut: {err}");
-                    }
-                    t.accelerator = accelerator;
-                }
-            }
-            if me.recent_paths.as_ref() != Some(&app.ui.recent) {
-                me.rebuild_recent(app);
-            }
-            if let Some(recent) = &me.recent {
-                recent.set_enabled(!app.modal_open() && !app.ui.recent.is_empty());
-            }
-        }
-
-        /// Replace recent-file actions when the editor's recent paths change.
-        fn rebuild_recent(&mut self, app: &WordApp) {
-            let Some(sub) = self.recent.clone() else { return };
-            // Bounded: each pass removes one item of a finite submenu.
-            while sub.remove_at(0).is_some() {}
-            self.actions.retain(|(_, a)| !matches!(a, Action::Open(_)));
-            for p in &app.ui.recent {
-                let name = std::path::Path::new(p).file_name().map_or_else(|| p.clone(), |n| n.to_string_lossy().into_owned());
-                let item = MenuItem::with_id(self.next_id(), name, true, None);
-                self.actions.push((item.id().clone(), Action::Open(p.clone())));
-                append(&sub, &item);
-            }
-            sub.set_enabled(!app.ui.recent.is_empty());
-            self.recent_paths = Some(app.ui.recent.clone());
-        }
-    }
-
-    /// Map supported Command bindings to AppKit, reserving standard Mac shortcuts.
-    fn accelerator(ctx: &egui::Context, action: &Action) -> Option<Accelerator> {
-        let fixed = match action {
-            Action::Hide => Some("CMD+H"),
-            Action::Minimize => Some("CMD+M"),
-            Action::Quit => Some("CMD+Q"),
-            Action::Input(InputKind::Undo) => Some("CMD+Z"),
-            Action::Input(InputKind::Redo) => Some("CMD+SHIFT+Z"),
-            Action::Input(InputKind::Cut) => Some("CMD+X"),
-            Action::Input(InputKind::Copy) => Some("CMD+C"),
-            Action::Input(InputKind::Paste) => Some("CMD+V"),
-            Action::Input(InputKind::SelectAll) => Some("CMD+A"),
-            Action::Run("ui.backstage", params) if params.get("page").and_then(Value::as_str) == Some("options") => Some("CMD+Comma"),
-            _ => None,
+            Entry::With(id, params, label) => (CommandRef::with_params(id, serde_json::from_str(params).ok()?), label),
+            Entry::Input(id, label) => (CommandRef::new(id), label),
+            Entry::Recent => return Some(recent_menu(&app.ui.recent, tr)),
+            Entry::Sep => return Some(Node::Separator),
         };
-        if let Some(key) = fixed {
-            return Accelerator::from_str(key).ok();
+        let id = command.id.as_str();
+        let direct = matches!(id, "file.new" | "file.open");
+        let document_shortcut = matches!(id, "file.new" | "file.open" | "file.close" | "file.save" | "file.saveAs" | "file.print" | "edit.find")
+            && command.params.is_null();
+        let shortcut =
+            if document_shortcut || field_key(id).is_some() || document_format(id) { keymap.and_then(|map| map.shown_chord(&command)) } else { None };
+        let mut item = Item::new(command, tr(label)).english(label);
+        item.layout_shortcut = direct;
+        item.shortcut = shortcut;
+        Some(item.into())
+    }
+
+    fn recent_menu(paths: &[String], tr: &dyn Fn(&'static str) -> String) -> Node {
+        let mut entries = paths
+            .iter()
+            .map(|path| {
+                let name = std::path::Path::new(path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+                Item::new(CommandRef::with_params("file.open", json!({"path": path})), name).into()
+            })
+            .collect::<Vec<_>>();
+        if entries.is_empty() {
+            entries.push(Item::new(CommandRef::new("ui.nativeMenu.noRecent"), tr("No Recent Files")).enabled(false).into());
         }
-        let Action::Run(id, _) = action else { return None };
-        // Only global document shortcuts belong in AppKit. Registering navigation or plain
-        // character keys here would steal typing from text fields and input methods.
-        if !matches!(
-            *id,
-            "file.new"
-                | "file.open"
-                | "file.close"
-                | "file.save"
-                | "file.saveAs"
-                | "file.print"
-                | "edit.find"
-                | "format.bold"
-                | "format.italic"
-                | "format.underline"
-        ) {
+        Node::submenu(tr("Open Recent"), entries).english("Open Recent").enabled(!paths.is_empty())
+    }
+
+    fn model(tr: &dyn Fn(&'static str) -> String, app: &WordApp, keymap: Option<&Keymap>) -> MenuBar {
+        let about = Item::new(CommandRef::with_params("ui.dialog", json!({"name": "about"})), tr("About WordCraft")).role(ItemRole::About);
+        let settings = Item::new(CommandRef::new("file.options"), tr("Settings…")).role(ItemRole::Settings);
+        let quit = Item::new(CommandRef::new("ui.quit"), tr(QUIT)).role(ItemRole::Quit);
+        let mut menus = vec![Menu::new(APP_NAME, vec![about.into(), settings.into(), quit.into()]).role(MenuRole::App)];
+        menus.extend(MENUS.iter().map(|&(title, entries)| {
+            let role = match title {
+                "File" => MenuRole::File,
+                "Edit" => MenuRole::Edit,
+                "View" => MenuRole::View,
+                "Window" => MenuRole::Window,
+                "Help" => MenuRole::Help,
+                _ => MenuRole::Other,
+            };
+            Menu::new(tr(title), entries.iter().filter_map(|&entry| menu_item(entry, app, tr, keymap)).collect()).english(title).role(role)
+        }));
+        MenuBar::new(menus)
+    }
+
+    fn document_format(id: &str) -> bool {
+        matches!(id, "format.bold" | "format.italic" | "format.underline")
+    }
+
+    fn layout(bar: &MenuBar, tr: &dyn Fn(&'static str) -> String, keys: &dyn Fn(&Chord) -> Option<CommandRef>) -> Layout {
+        // `mac_layout` words About as the template; WordCraft's catalogs translate the whole label.
+        let label = |s: &'static str| {
+            tr(match s {
+                "About {app}" => "About WordCraft",
+                "Quit {app}" => QUIT,
+                s => s,
+            })
+        };
+        let mut layout = mac_layout(bar, &LayoutOptions::new(APP_NAME).label(&label).keys(keys));
+        // File › Close already uses the app's Save Changes flow, even if Cmd+W is unbound.
+        if let Some(file) = layout.bar.menus.iter_mut().find(|menu| menu.role == MenuRole::File) {
+            file.children.retain(|node| !matches!(node, Node::Standard { kind: craft::menu::Standard::CloseWindow, .. }));
+            craft::menu::tidy(&mut file.children);
+        }
+        // Minimize acts on the focused document window, including with a windowless root.
+        if let Some(window) = layout.bar.menus.iter_mut().find(|menu| menu.role == MenuRole::Window) {
+            for node in &mut window.children {
+                if let Node::Item(item) = node
+                    && Builtin::of(&item.command) == Some(Builtin::Minimize)
+                {
+                    item.command = CommandRef::new(MINIMIZE);
+                }
+            }
+        }
+        layout
+    }
+
+    fn available(app: &WordApp, command: &CommandRef) -> bool {
+        match command.id.as_str() {
+            "file.close" => app.has_document(),
+            "ui.nativeMenu.noRecent" => false,
+            "ui.backstage" => {
+                app.has_document()
+                    || matches!(command.params.get("page").and_then(serde_json::Value::as_str), Some("home" | "new" | "open" | "options"))
+            }
+            "ui.dialog" if !app.has_document() => {
+                matches!(command.params.get("name").and_then(serde_json::Value::as_str), Some("about" | "commands"))
+            }
+            "edit.undo" => app.session.can_undo() && app.native_menu_command_enabled("edit.undo"),
+            "edit.redo" => app.session.can_redo() && app.native_menu_command_enabled("edit.redo"),
+            // Thesaurus returns synonyms to automation. The desktop app has no results view for them.
+            "review.thesaurus" => false,
+            "ui.dialog" if command.params.get("name").and_then(serde_json::Value::as_str) == Some("insertTable") => {
+                app.native_menu_command_enabled("insert.table")
+            }
+            id => app.native_menu_command_enabled(id),
+        }
+    }
+
+    fn update_model(bar: &mut Tracked<MenuBar>, app: &WordApp, keymap: Option<&Keymap>, typing: bool) {
+        let picker_open = app.file_dialog_open();
+        apply_state(bar, |command| {
+            if picker_open {
+                // The native file picker owns the keys while it is open, including editing shortcuts.
+                return ItemState::default().enabled(command.id == "ui.quit");
+            }
+            // When a dialog's text field has focus these items go to the field via craft-menu's
+            // key handling rather than using the document's selection and undo history.
+            let enabled = if typing && document_format(&command.id) {
+                false
+            } else if let Some(key) = field_key(&command.id).filter(|_| typing) {
+                let mods = Mods { shift: command.id == "edit.redo", ..Mods::CMD };
+                keymap.and_then(|keys| keys.shown_chord(command)) == Some(Chord::new(mods, key))
+            } else {
+                available(app, command)
+            };
+            ItemState::default().enabled(enabled)
+        });
+    }
+
+    fn field_key(id: &str) -> Option<Key> {
+        Some(match id {
+            "edit.undo" | "edit.redo" => Key::Z,
+            "edit.cut" => Key::X,
+            "edit.copy" => Key::C,
+            "edit.paste" => Key::V,
+            "select.all" => Key::A,
+            _ => return None,
+        })
+    }
+
+    fn modal_rules() -> ModalRules {
+        // Quit asks about unsaved documents through `WordApp::quit`, even while a modal is open.
+        ModalRules::default().in_dialogs(["ui.quit", MINIMIZE])
+    }
+
+    fn gate(app: &mut WordApp, typing: bool) -> Gate {
+        let picker_open = app.file_dialog_open();
+        Gate::default()
+            .modal(picker_open || app.dialog_host_mut().shows_modal())
+            .text_editing(typing && !picker_open)
+            .recording_shortcut(app.native_menu_recording_shortcut())
+    }
+
+    fn shortcut_holder(ctx: &egui::Context, chord: &Chord) -> Option<CommandRef> {
+        // Keep #4303's standard AppKit Hide and Minimize keys.
+        if *chord == Chord::new(Mods::CMD, Key::H) || *chord == Chord::new(Mods::CMD, Key::M) {
             return None;
         }
-        let Some(km) = craft::ui::runtime::commands::keymap(ctx) else {
-            let default_key = match *id {
-                "file.new" => Some("CMD+N"),
-                "file.open" => Some("CMD+O"),
-                "file.close" => Some("CMD+W"),
-                "file.save" => Some("CMD+S"),
-                "file.saveAs" => Some("CMD+SHIFT+S"),
-                "file.print" => Some("CMD+P"),
-                "edit.find" => Some("CMD+F"),
-                "format.bold" => Some("CMD+B"),
-                "format.italic" => Some("CMD+I"),
-                "format.underline" => Some("CMD+U"),
-                _ => None,
+        let holder = commands::holder(ctx, chord)?;
+        // Quit is the same action in the framework keymap and the native menu. Let the native row
+        // keep Cmd+Q and ask about unsaved documents through `WordApp::quit`.
+        Some(if holder.id == commands::QuitCommand::Quit.id() { CommandRef::new("ui.quit") } else { holder })
+    }
+
+    pub(crate) struct AppMenu {
+        native: NativeMenu,
+        bar: Tracked<MenuBar>,
+        lang: i18n::Lang,
+        keymap_generation: u64,
+        recent: Vec<String>,
+    }
+
+    impl AppMenu {
+        pub(crate) fn install(ctx: &egui::Context, app: &WordApp) -> Option<Self> {
+            let lang = i18n::Lang::from_pref(&app.ui.language);
+            let tr = |s| i18n::tr(lang, s).to_owned();
+            let keymap = commands::keymap(ctx);
+            let mut bar = Tracked::new(model(&tr, app, keymap.as_deref()));
+            update_model(&mut bar, app, keymap.as_deref(), false);
+            let native = craft::menu::mac::install(ctx, &layout(&bar, &tr, &|chord| shortcut_holder(ctx, chord)).bar);
+            let Some(mut native) = native else {
+                log::warn!("the WordCraft application menu could not be installed");
+                return None;
             };
-            return default_key.and_then(|k| Accelerator::from_str(k).ok());
-        };
-        km.bindings(&craft::keymap::CommandRef::new(*id))
-            .into_iter()
-            .map(|b| b.trigger.to_string())
-            .filter(|key| {
-                (key.starts_with("Mod+") || key.starts_with("Cmd+"))
-                    && !matches!(
-                        key.as_str(),
-                        "Mod+H"
-                            | "Cmd+H"
-                            | "Mod+M"
-                            | "Cmd+M"
-                            | "Mod+Q"
-                            | "Cmd+Q"
-                            | "Mod+,"
-                            | "Cmd+,"
-                            | "Mod+X"
-                            | "Cmd+X"
-                            | "Mod+C"
-                            | "Cmd+C"
-                            | "Mod+V"
-                            | "Cmd+V"
-                            | "Mod+A"
-                            | "Cmd+A"
-                            | "Mod+Z"
-                            | "Cmd+Z"
-                            | "Mod+Shift+Z"
-                            | "Cmd+Shift+Z"
-                    )
-            })
-            .find_map(|key| Accelerator::from_str(&key.replace("Mod+", "CMD+").replace("Cmd+", "CMD+")).ok())
+            native.set_modal_rules(modal_rules());
+            Some(Self { native, bar, lang, keymap_generation: commands::keymap_generation(ctx), recent: app.ui.recent.clone() })
+        }
+
+        pub(crate) fn poll(&mut self, ctx: &egui::Context) {
+            self.native.poll(ctx);
+        }
+
+        pub(crate) fn update(&mut self, app: &mut WordApp, ctx: &egui::Context) {
+            let host = WindowHost::of(ctx);
+            let typing = host.typing();
+            self.native.set_gate(gate(app, typing));
+            for command in self.native.take_clicks(ctx) {
+                // A preceding selection can have opened a dialog during this batch.
+                if !gate(app, typing).allows_under(&modal_rules(), &command) {
+                    continue;
+                }
+                if command.id == MINIMIZE {
+                    host.act(host.key_window(), WindowAction::Minimize);
+                } else if !(typing && (field_key(&command.id).is_some() || document_format(&command.id))) && available(app, &command) {
+                    app.run_native_menu_command(ctx, command);
+                }
+            }
+            self.native.set_gate(gate(app, typing));
+
+            let lang = i18n::Lang::from_pref(&app.ui.language);
+            let tr = |s| i18n::tr(lang, s).to_owned();
+            let keymap = commands::keymap(ctx);
+            let generation = commands::keymap_generation(ctx);
+            if self.lang.code() != lang.code() || self.recent != app.ui.recent || self.keymap_generation != generation {
+                self.bar = Tracked::new(model(&tr, app, keymap.as_deref()));
+                self.lang = lang;
+                self.recent.clone_from(&app.ui.recent);
+                self.keymap_generation = generation;
+            }
+            update_model(&mut self.bar, app, keymap.as_deref(), typing);
+            for clash in self.native.sync_with(&(&self.bar, generation), || layout(&self.bar, &tr, &|chord| shortcut_holder(ctx, chord))) {
+                log::warn!("application menu: {clash:?}");
+            }
+        }
+
+        #[cfg(test)]
+        pub(crate) fn with_backend(backend: impl craft::menu::Backend + 'static, app: &WordApp) -> Self {
+            let mut native = NativeMenu::new(Box::new(backend));
+            native.set_modal_rules(modal_rules());
+            let lang = i18n::Lang::from_pref(&app.ui.language);
+            let bar = Tracked::new(model(&|s| i18n::tr(lang, s).to_owned(), app, None));
+            Self { native, bar, lang, keymap_generation: 0, recent: app.ui.recent.clone() }
+        }
     }
 
-    /// Retain text-field focus for each window: the menu runs in the root viewport,
-    /// while a focused comment or Backstage field may belong to another window.
+    #[cfg(test)]
     #[derive(Default)]
-    struct TextFieldFocus(std::collections::HashMap<egui::ViewportId, bool>);
+    pub(crate) struct FakeBackend {
+        pub(crate) synced: std::rc::Rc<std::cell::RefCell<Vec<MenuBar>>>,
+        pub(crate) events: std::rc::Rc<std::cell::RefCell<Vec<craft::menu::Event>>>,
+        pub(crate) dispatch: std::rc::Rc<std::cell::RefCell<Option<craft::menu::Dispatch>>>,
+    }
 
-    impl egui::Plugin for TextFieldFocus {
-        /// Identify this focus tracker in egui's plugin inspection.
-        fn debug_name(&self) -> &'static str {
-            "native_menu_text_focus"
+    #[cfg(test)]
+    impl craft::menu::Backend for FakeBackend {
+        fn sync(&mut self, bar: &MenuBar) {
+            self.synced.borrow_mut().push(bar.clone());
         }
 
-        /// Snapshot focus after drawing each viewport and forget closed viewports.
-        fn on_end_pass(&mut self, ui: &mut egui::Ui) {
-            let ctx = ui.ctx();
-            ctx.input(|i| self.0.retain(|id, _| i.raw.viewports.contains_key(id)));
-            self.0.insert(ctx.viewport_id(), ctx.text_edit_focused());
+        fn attach(&mut self, dispatch: craft::menu::Dispatch) {
+            *self.dispatch.borrow_mut() = Some(dispatch);
         }
-    }
 
-    /// Read focus in the target viewport without substituting the root window's field.
-    fn text_field_focused(ctx: &egui::Context, target: egui::ViewportId) -> bool {
-        if target == ctx.viewport_id() {
-            ctx.text_edit_focused()
-        } else {
-            ctx.with_plugin(|p: &mut TextFieldFocus| p.0.get(&target).copied().unwrap_or(false)).unwrap_or(false)
-        }
-    }
-
-    /// A field in one window must neither enable nor disable formatting in another.
-    #[test]
-    fn text_field_focus_is_tracked_per_viewport() {
-        let ctx = egui::Context::default();
-        ctx.add_plugin(TextFieldFocus::default());
-        let child = egui::ViewportId::from_hash_of("menu-focus-child");
-        let field = egui::Id::unique("child-field");
-        let mut text = String::from("Comment");
-        let mut raw = egui::RawInput { viewport_id: child, ..Default::default() };
-        raw.viewports.entry(child).or_default();
-        ctx.run_ui(raw, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut text).id(field)).request_focus();
-        })
-        .drop_without_applying_deltas();
-        let mut root = egui::RawInput::default();
-        root.viewports.entry(child).or_default();
-        ctx.run_ui(root, |ui| {
-            assert!(!text_field_focused(ui.ctx(), egui::ViewportId::ROOT));
-            assert!(text_field_focused(ui.ctx(), child));
-        })
-        .drop_without_applying_deltas();
-    }
-
-    /// Apply document/modal guards both to displayed items and queued native actions.
-    fn action_enabled(ctx: &egui::Context, action: &Action, app: &WordApp, field_focused: bool) -> bool {
-        match action {
-            Action::Hide | Action::Minimize => true,
-            // Input must remain available inside modal dialogs' text fields.
-            Action::Input(_) => true,
-            Action::Quit => !app.modal_open(),
-            Action::Open(_) => !app.modal_open(),
-            Action::Run(id, params) => {
-                if app.modal_open() {
-                    return false;
-                }
-                // Plain-text fields own these shortcuts; formatting the document behind
-                // a comment editor or Backstage field would change unrelated content.
-                if field_focused && matches!(*id, "format.bold" | "format.italic" | "format.underline") {
-                    return false;
-                }
-                if matches!(*id, "ui.dialog" | "ui.backstage") {
-                    app.has_document()
-                        || matches!(params.get("name").and_then(Value::as_str), Some("about"))
-                        || matches!(params.get("page").and_then(Value::as_str), Some("options" | "new"))
-                } else {
-                    craft::ui::runtime::commands::resolve(ctx, *id).enabled
-                }
-            }
-        }
-    }
-
-    /// Synthesize a complete Command-key press/release for the focused editor.
-    fn key_events(key: egui::Key, shift: bool) -> Vec<egui::Event> {
-        [true, false]
-            .map(|pressed| egui::Event::Key {
-                key,
-                physical_key: Some(key),
-                pressed,
-                repeat: false,
-                modifiers: egui::Modifiers { shift, ..egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND },
-            })
-            .to_vec()
-    }
-
-    /// Clicks go to `tx`, and wake the event loop so the next frame sees them.
-    fn set_handler(tx: Sender<MenuEvent>, ctx: egui::Context) {
-        MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
-            let _ = tx.send(e);
-            ctx.request_repaint();
-        }));
-    }
-
-    /// The input events the keyboard would have produced (as egui-winit makes them).
-    pub(super) fn input_events(ctx: &egui::Context, kind: InputKind) -> Vec<egui::Event> {
-        match kind {
-            InputKind::Undo => key_events(egui::Key::Z, false),
-            InputKind::Redo => key_events(egui::Key::Z, true),
-            InputKind::Cut => vec![egui::Event::Cut],
-            InputKind::Copy => vec![egui::Event::Copy],
-            InputKind::Paste => {
-                // As egui-winit does for ⌘V: a paste event only when there is text.
-                let text =
-                    craft::ui::runtime::commands::ClipboardHandle::of(ctx).read_text().ok().flatten().unwrap_or_default().replace("\r\n", "\n");
-                if text.is_empty() { Vec::new() } else { vec![egui::Event::Paste(text)] }
-            }
-            InputKind::SelectAll => key_events(egui::Key::A, false),
+        fn drain(&mut self) -> Vec<craft::menu::Event> {
+            std::mem::take(&mut *self.events.borrow_mut())
         }
     }
 }
@@ -778,7 +554,7 @@ mod tests {
         let mut missing = Vec::new();
         for (_, entries) in MENUS {
             for e in entries {
-                if let Entry::Cmd(id) = e
+                if let Entry::Cmd(id) | Entry::Input(id, _) = e
                     && !id.starts_with("ui.")
                     && reg.get(id).is_none()
                 {
@@ -791,7 +567,7 @@ mod tests {
 
     /// Flatten the menu definitions for registry and parameter validation.
     fn all_entries() -> Vec<Entry> {
-        let mut v = vec![ABOUT, SETTINGS];
+        let mut v = vec![dialog!("about", "About WordCraft"), With("file.options", "{}", "Settings…")];
         for (_, entries) in MENUS {
             v.extend_from_slice(entries);
         }
@@ -830,7 +606,7 @@ mod tests {
         let mut failures = Vec::new();
         for e in all_entries() {
             let (id, params) = match e {
-                Entry::Cmd(id) => (id, serde_json::json!({})),
+                Entry::Cmd(id) | Entry::Input(id, _) => (id, serde_json::json!({})),
                 Entry::With(id, p, _) => (id, serde_json::from_str(p).unwrap()),
                 _ => continue,
             };
