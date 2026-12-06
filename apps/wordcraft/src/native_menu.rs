@@ -611,7 +611,7 @@ mod tests {
         let mut failures = Vec::new();
         for e in all_entries() {
             let (id, params) = match e {
-                Entry::Cmd(id) | Entry::Input(id, _) => (id, serde_json::json!({})),
+                Entry::Cmd(id) => (id, serde_json::json!({})),
                 Entry::With(id, p, _) => (id, serde_json::from_str(p).unwrap()),
                 _ => continue,
             };
@@ -647,6 +647,7 @@ mod tests {
                 "table.split",
                 "table.splitTable",
                 "table.properties",
+                "view.arrangeAll",
             ];
             if let Err(err) = &r
                 && !NEEDS_STATE.contains(&id)

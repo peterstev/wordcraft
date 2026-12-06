@@ -1328,6 +1328,14 @@ mod smoke {
         assert!(item("file.close").enabled);
         assert!(item("file.save").enabled);
         assert!(!item("review.thesaurus").enabled);
+        // This fixture has no OS document viewport to take focus from the Start screen's controls.
+        // Switch its test context to the no-text-field state before checking document editing.
+        run.ctx.memory_mut(|memory| {
+            if let Some(focused) = memory.focused() {
+                memory.surrender_focus(focused);
+            }
+        });
+        run.settle();
         assert!(!item("edit.undo").enabled);
         assert!(!item("edit.redo").enabled);
         assert!(!item("edit.copy").enabled);
