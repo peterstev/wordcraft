@@ -105,10 +105,9 @@ fn main() {
     let original = app.session.doc.plain_text(wordcraft_doc::StoryRef::Body);
     let mut field = String::from("Search terms");
     let field_id = egui::Id::unique("native-menu-test-field");
-    ctx.run_ui(egui::RawInput::default(), |ui| {
+    frames.frame_without_input(Vec::new(), |ui| {
         ui.add(egui::TextEdit::singleline(&mut field).id(field_id)).request_focus();
-    })
-    .drop_without_applying_deltas();
+    });
     update(&mut menu, &mut app, &ctx);
     for (title, expected) in [("Select All", "Search terms"), ("Cut", ""), ("Undo", "Search terms"), ("Redo", "")] {
         let (index, row) = item(&edit, title);
@@ -125,44 +124,50 @@ fn main() {
 
     /// Check queued actions, disabled items, and document formatting after leaving a field.
     fn check_field_formatting(
-        ctx: &egui::Context,
+        frames: &mut Frames,
         app: &mut wordcraft_ui_egui::WordApp,
         menu: &mut native_menu::AppMenu,
         format: &NSMenu,
         field_id: egui::Id,
         field: &mut String,
     ) {
+        let ctx = frames.ctx.clone();
         // A native action queued before a field takes focus must be checked again on dispatch.
         // Once focus returns to the document, the same actions must still format the selection.
         app.run("select.text", serde_json::json!({"text":"Keep this writing"})).unwrap();
         for title in ["Bold", "Italic", "Underline"] {
             ctx.memory_mut(|m| m.surrender_focus(field_id));
-            update(menu, app, ctx);
+            frames.frame_without_input(Vec::new(), |ui| {
+                ui.add(egui::TextEdit::singleline(field).id(field_id));
+            });
+            update(menu, app, &ctx);
             let (index, entry) = item(format, title);
             assert!(entry.isEnabled(), "{title} available for the document");
             let before = serde_json::to_value(&app.session.doc).unwrap();
             format.performActionForItemAtIndex(index);
-            ctx.run_ui(egui::RawInput::default(), |ui| {
+            frames.frame_without_input(Vec::new(), |ui| {
                 ui.add(egui::TextEdit::singleline(field).id(field_id)).request_focus();
-            })
-            .drop_without_applying_deltas();
+            });
             assert!(ctx.text_edit_focused());
-            update(menu, app, ctx);
+            update(menu, app, &ctx);
             assert_eq!(serde_json::to_value(&app.session.doc).unwrap(), before, "queued {title} must respect field focus");
             assert!(!entry.isEnabled(), "{title} disabled while a field owns the keyboard");
             format.performActionForItemAtIndex(index);
-            update(menu, app, ctx);
+            update(menu, app, &ctx);
             assert_eq!(serde_json::to_value(&app.session.doc).unwrap(), before);
             ctx.memory_mut(|m| m.surrender_focus(field_id));
-            update(menu, app, ctx);
+            frames.frame_without_input(Vec::new(), |ui| {
+                ui.add(egui::TextEdit::singleline(field).id(field_id));
+            });
+            update(menu, app, &ctx);
             assert!(entry.isEnabled());
             format.performActionForItemAtIndex(index);
-            update(menu, app, ctx);
+            update(menu, app, &ctx);
             assert_ne!(serde_json::to_value(&app.session.doc).unwrap(), before, "{title} still formats the document");
             app.run("edit.undo", serde_json::json!({})).unwrap();
         }
     }
-    check_field_formatting(&ctx, &mut app, &mut menu, &submenu(&bar, "Format"), field_id, &mut field);
+    check_field_formatting(&mut frames, &mut app, &mut menu, &submenu(&bar, "Format"), field_id, &mut field);
 
     println!("mac_menu_appkit: menus, shortcuts, focused-field formatting, input routing, and guarded Quit passed");
 }
