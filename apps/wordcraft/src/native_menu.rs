@@ -346,7 +346,7 @@ mod appkit {
         matches!(id, "format.bold" | "format.italic" | "format.underline")
     }
 
-    fn layout(bar: &MenuBar, tr: &dyn Fn(&'static str) -> String, keys: &dyn Fn(&Chord) -> Option<CommandRef>) -> Layout {
+    fn layout(bar: &MenuBar, tr: &dyn Fn(&'static str) -> String, keys: &dyn Fn(&Chord) -> Option<CommandRef>, typing: bool) -> Layout {
         // `mac_layout` words About as the template; WordCraft's catalogs translate the whole label.
         let label = |s: &'static str| {
             tr(match s {
@@ -356,6 +356,17 @@ mod appkit {
             })
         };
         let mut layout = mac_layout(bar, &LayoutOptions::new(APP_NAME).label(&label).keys(keys));
+        // Run the document's rich Paste command directly. A focused text field still needs
+        // the framework's clipboard event so it can paste into the field.
+        if let Some(edit) = layout.bar.menus.iter_mut().find(|menu| menu.role == MenuRole::Edit) {
+            for node in &mut edit.children {
+                if let Node::Item(item) = node
+                    && item.command.id == "edit.paste"
+                {
+                    item.layout_shortcut = !typing;
+                }
+            }
+        }
         // File › Close already uses the app's Save Changes flow, even if Cmd+W is unbound.
         if let Some(file) = layout.bar.menus.iter_mut().find(|menu| menu.role == MenuRole::File) {
             file.children.retain(|node| !matches!(node, Node::Standard { kind: craft::menu::Standard::CloseWindow, .. }));
@@ -467,7 +478,7 @@ mod appkit {
             let keymap = commands::keymap(ctx);
             let mut bar = Tracked::new(model(&tr, app, keymap.as_deref()));
             update_model(&mut bar, app, false);
-            let native = craft::menu::mac::install(ctx, &layout(&bar, &tr, &|chord| shortcut_holder(ctx, chord)).bar);
+            let native = craft::menu::mac::install(ctx, &layout(&bar, &tr, &|chord| shortcut_holder(ctx, chord), false).bar);
             let Some(mut native) = native else {
                 log::warn!("the WordCraft application menu could not be installed");
                 return None;
@@ -495,8 +506,12 @@ mod appkit {
                     app.run_native_menu_command(ctx, command);
                 }
             }
-            self.native.set_gate(gate(app, typing));
+            self.sync(app, ctx);
+        }
 
+        pub(crate) fn sync(&mut self, app: &mut WordApp, ctx: &egui::Context) {
+            let typing = WindowHost::of(ctx).typing();
+            self.native.set_gate(gate(app, typing));
             let lang = i18n::Lang::from_pref(&app.ui.language);
             let tr = |s| i18n::tr(lang, s).to_owned();
             let keymap = commands::keymap(ctx);
@@ -508,7 +523,9 @@ mod appkit {
                 self.keymap_generation = generation;
             }
             update_model(&mut self.bar, app, typing);
-            for clash in self.native.sync_with(&(&self.bar, generation), || layout(&self.bar, &tr, &|chord| shortcut_holder(ctx, chord))) {
+            for clash in
+                self.native.sync_with(&(&self.bar, generation, typing), || layout(&self.bar, &tr, &|chord| shortcut_holder(ctx, chord), typing))
+            {
                 log::warn!("application menu: {clash:?}");
             }
         }
@@ -543,6 +560,39 @@ mod appkit {
 
         fn drain(&mut self) -> Vec<craft::menu::Event> {
             std::mem::take(&mut *self.events.borrow_mut())
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn native_paste_shortcut_routes_to_the_document_or_focused_field() {
+        use craft::menu::{Dispatch, Event};
+
+        let paste = CommandRef::new("edit.paste");
+        let chord = Chord::new(Mods::CMD, Key::V);
+        let mut item = Item::new(paste.clone(), "Paste");
+        item.shortcut = Some(chord);
+        let bar = MenuBar::new(vec![Menu::new("Edit", vec![item.into()]).role(MenuRole::Edit)]);
+        let dispatch = Dispatch::default();
+
+        for typing in [false, true] {
+            let native = layout(&bar, &str::to_owned, &|_| None, typing);
+            let item = native
+                .bar
+                .menus
+                .iter()
+                .flat_map(|menu| &menu.children)
+                .find_map(|node| match node {
+                    Node::Item(item) if item.command.id == "edit.paste" => Some(item),
+                    _ => None,
+                })
+                .expect("the native Edit menu has a Paste command");
+            let event = dispatch.chosen(&item.command, item.shortcut.as_ref(), item.layout_shortcut, true, Mods::CMD, None);
+            if typing {
+                assert!(matches!(event, Event::Key(key) if key == chord));
+            } else {
+                assert!(matches!(event, Event::Click(command) if command == paste));
+            }
         }
     }
 }

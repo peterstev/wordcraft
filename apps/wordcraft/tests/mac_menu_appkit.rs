@@ -56,6 +56,10 @@ fn main() {
     fn submenu(bar: &NSMenu, name: &str) -> Retained<NSMenu> {
         (0..bar.numberOfItems()).filter_map(|i| bar.itemAtIndex(i)?.submenu()).find(|m| m.title().to_string() == name).unwrap()
     }
+    // Switching the Paste target can rebuild the menu bar when focus changes.
+    fn current_submenu(app: &NSApplication, name: &str) -> Retained<NSMenu> {
+        submenu(&app.mainMenu().expect("a current main menu"), name)
+    }
     /// Find an item and its native action index by title.
     fn item(menu: &NSMenu, name: &str) -> (isize, Retained<NSMenuItem>) {
         (0..menu.numberOfItems()).filter_map(|i| Some((i, menu.itemAtIndex(i)?))).find(|(_, m)| m.title().to_string() == name).unwrap()
@@ -110,6 +114,7 @@ fn main() {
     });
     update(&mut menu, &mut app, &ctx);
     for (title, expected) in [("Select All", "Search terms"), ("Cut", ""), ("Undo", "Search terms"), ("Redo", "")] {
+        let edit = current_submenu(&nsapp, "Edit");
         let (index, row) = item(&edit, title);
         assert!(row.isEnabled(), "{title} is available to a focused field");
         edit.performActionForItemAtIndex(index);
@@ -127,7 +132,7 @@ fn main() {
         frames: &mut Frames,
         app: &mut wordcraft_ui_egui::WordApp,
         menu: &mut native_menu::AppMenu,
-        format: &NSMenu,
+        nsapp: &NSApplication,
         field_id: egui::Id,
         field: &mut String,
     ) {
@@ -141,7 +146,8 @@ fn main() {
                 ui.add(egui::TextEdit::singleline(field).id(field_id));
             });
             update(menu, app, &ctx);
-            let (index, entry) = item(format, title);
+            let format = current_submenu(nsapp, "Format");
+            let (index, entry) = item(&format, title);
             assert!(entry.isEnabled(), "{title} available for the document");
             let before = serde_json::to_value(&app.session.doc).unwrap();
             format.performActionForItemAtIndex(index);
@@ -151,6 +157,8 @@ fn main() {
             assert!(ctx.text_edit_focused());
             update(menu, app, &ctx);
             assert_eq!(serde_json::to_value(&app.session.doc).unwrap(), before, "queued {title} must respect field focus");
+            let format = current_submenu(nsapp, "Format");
+            let (index, entry) = item(&format, title);
             assert!(!entry.isEnabled(), "{title} disabled while a field owns the keyboard");
             format.performActionForItemAtIndex(index);
             update(menu, app, &ctx);
@@ -160,6 +168,8 @@ fn main() {
                 ui.add(egui::TextEdit::singleline(field).id(field_id));
             });
             update(menu, app, &ctx);
+            let format = current_submenu(nsapp, "Format");
+            let (index, entry) = item(&format, title);
             assert!(entry.isEnabled());
             format.performActionForItemAtIndex(index);
             update(menu, app, &ctx);
@@ -167,7 +177,7 @@ fn main() {
             app.run("edit.undo", serde_json::json!({})).unwrap();
         }
     }
-    check_field_formatting(&mut frames, &mut app, &mut menu, &submenu(&bar, "Format"), field_id, &mut field);
+    check_field_formatting(&mut frames, &mut app, &mut menu, &nsapp, field_id, &mut field);
 
     println!("mac_menu_appkit: menus, shortcuts, focused-field formatting, input routing, and guarded Quit passed");
 }
