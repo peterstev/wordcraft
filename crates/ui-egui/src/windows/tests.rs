@@ -1506,6 +1506,62 @@ fn macos_last_document_close_keeps_new_open_and_quit_available() {
 }
 
 #[test]
+fn macos_can_close_home_and_use_new_open_and_quit_without_a_window() {
+    let mut rig = Rig::windowless_on(Os::Mac);
+    let files = Arc::new(ScriptedFiles::held());
+    let host = Arc::new(craft::host::Host::builder(crate::APP).files(files.clone()).build());
+    let mut a = WordApp::new(Session::new(wordcraft_doc::Document::new()), Services::default()).with_host(host);
+    a.ui.start_screen = true;
+    assert!(a.start_screen());
+    rig.frames(&mut a, 2);
+
+    let home = a.active_viewport();
+    assert_ne!(home, ViewportId::ROOT);
+    rig.close(home);
+    rig.frames(&mut a, 2);
+    assert_eq!(a.window_count(), 0);
+    assert!(!rig.drawn.contains(&home));
+    assert!(!a.quit_requested);
+    // The windowless runtime asks the logical root to close after the last window goes.
+    assert!(rig.sent(ViewportId::ROOT, &ViewportCommand::Close));
+    assert_eq!(a.close_decision(), craft::ui::shell::embed::CloseDecision::Hold);
+    rig.frame(&mut a);
+    assert!(rig.sent(ViewportId::ROOT, &ViewportCommand::CancelClose), "closing Home keeps the app alive");
+
+    a.run("file.new", json!({})).unwrap();
+    rig.frame(&mut a);
+    assert!(a.has_document() && !a.ui.backstage);
+    assert_ne!(a.active_viewport(), ViewportId::ROOT);
+
+    a.run("file.close", json!({})).unwrap();
+    rig.frame(&mut a);
+    assert!(a.ui.backstage && a.ui.backstage_page == "home");
+    assert!(a.can_close_empty_window(), "File › Close is available when Home is the only window");
+    assert_eq!(a.run("file.close", json!({})).unwrap()["closed"], true);
+    rig.frames(&mut a, 2);
+    assert_eq!(a.window_count(), 0);
+    assert!(!a.can_close_empty_window(), "File › Close is unavailable with no window");
+    assert!(rig.sent(ViewportId::ROOT, &ViewportCommand::CancelClose), "File › Close keeps the app alive too");
+
+    let path = docx_on_disk("macos-windowless-open", "Opened without Home");
+    a.run("file.open", json!({})).unwrap();
+    assert!(files.answer(Picked::Paths(vec![path.clone()])).is_some());
+    rig.frames(&mut a, 2);
+    assert_eq!(text(&a), "Opened without Home");
+    assert_ne!(a.active_viewport(), ViewportId::ROOT);
+    std::fs::remove_dir_all(path.parent().unwrap()).ok();
+
+    a.run("file.close", json!({})).unwrap();
+    rig.frame(&mut a);
+    rig.close(a.active_viewport());
+    rig.frames(&mut a, 2);
+    assert_eq!(a.window_count(), 0);
+    assert!(a.quit());
+    assert!(a.quit_requested);
+    assert_eq!(a.close_decision(), craft::ui::shell::embed::CloseDecision::Close, "explicit Quit can still close the logical root");
+}
+
+#[test]
 fn macos_last_document_close_respects_the_start_screen_preference() {
     let mut rig = Rig::windowless_on(Os::Mac);
     let mut a = WordApp::new(Session::new(wordcraft_doc::Document::new()), Services::default());

@@ -376,7 +376,7 @@ mod appkit {
 
     fn available(app: &WordApp, command: &CommandRef) -> bool {
         match command.id.as_str() {
-            "file.close" => app.has_document(),
+            "file.close" => app.has_document() || app.can_close_empty_window(),
             "ui.nativeMenu.noRecent" => false,
             "ui.backstage" => {
                 app.has_document()

@@ -289,6 +289,11 @@ impl WordApp {
     /// Whether the window may close now, for the platform's close request: `Hold` while a close
     /// operation runs or only one window of several closes, else as [`Self::close_requested`].
     pub fn close_decision(&mut self) -> CloseDecision {
+        // The windowless runtime asks the root to close when Home goes away. Keep
+        // the app and its native menus alive until an explicit Quit.
+        if self.window_count() == 0 && !self.quit_requested {
+            return CloseDecision::Hold;
+        }
         if self.raise_closing().is_some() {
             return CloseDecision::Hold;
         }
@@ -556,7 +561,7 @@ impl WordApp {
     /// it shows File › Home if the Start screen preference is on. File › New and Open are available
     /// either way. A close with `{"quit": true}` continues quitting: the shown document's prompt has been
     /// answered, so it closes and the next document with unsaved changes is asked about
-    /// ([`WordApp::ask_before_quit`]). With no document open there is nothing to close. Unsaved
+    /// ([`WordApp::ask_before_quit`]). On macOS Close also dismisses the sole empty window. Unsaved
     /// changes are never discarded unasked: a dirty document closes only with `{"force": true}`
     /// (Don't Save in the prompt passes it).
     pub(super) fn close_document(&mut self, params: &Value) -> Result<Value, String> {
@@ -602,7 +607,7 @@ impl WordApp {
             return Ok(self.ask_before_quit());
         }
         if !self.has_document() {
-            return Ok(json!({"closed": false}));
+            return Ok(json!({"closed": self.close_empty_window()}));
         }
         self.close_shown_document()?;
         self.recovery_seen = true;

@@ -120,6 +120,9 @@ pub struct Windows {
     main_window: Option<WindowId>,
     /// Documents whose window could not open: they get no new window, or every frame would retry.
     failed_open: Vec<u64>,
+    /// The last empty macOS window was closed. Keep its state for app commands while the hidden
+    /// root runs without any document window.
+    empty_window_closed: bool,
 }
 
 impl Windows {
@@ -136,6 +139,7 @@ impl Windows {
             root_focused: false,
             main_window: None,
             failed_open: Vec::new(),
+            empty_window_closed: false,
         }
     }
 
@@ -209,6 +213,9 @@ impl Windows {
     /// The viewport window `id` draws in, while its OS window is open: the root's for the root
     /// entry, else the one the window host names for the window's container.
     fn viewport_of(&self, ctx: &egui::Context, id: WindowId) -> Option<ViewportId> {
+        if self.empty_window_closed {
+            return None;
+        }
         if id == self.root && !windowless_root(ctx) {
             return Some(ViewportId::ROOT);
         }
@@ -219,12 +226,22 @@ impl Windows {
     fn viewport(&self, ctx: &egui::Context, key: u64) -> Option<ViewportId> {
         self.viewport_of(ctx, self.id_of(key)?)
     }
+
+    pub(crate) fn show_empty_window(&mut self) {
+        self.empty_window_closed = false;
+    }
 }
 
 impl WordApp {
     /// How many windows are open.
     pub fn window_count(&self) -> usize {
-        if self.windows.native { self.windows.list.len() } else { 1 }
+        if self.windows.empty_window_closed {
+            0
+        } else if self.windows.native {
+            self.windows.list.len()
+        } else {
+            1
+        }
     }
 
     /// The egui viewport of the active window, the one focused last: control input,
@@ -254,6 +271,25 @@ impl WordApp {
 
     pub(crate) fn is_native_mac(&self) -> bool {
         self.windows.native && self.ctx.as_ref().is_some_and(|ctx| WindowHost::of(ctx).shell().os.is_mac())
+    }
+
+    /// Whether File › Close can dismiss the sole empty window and keep the app running.
+    pub fn can_close_empty_window(&self) -> bool {
+        !self.has_document()
+            && self.window_count() == 1
+            && self.is_native_mac()
+            && self.ctx.as_ref().is_some_and(|ctx| windowless_root(ctx) && WindowHost::of(ctx).opens_windows())
+    }
+
+    pub(crate) fn close_empty_window(&mut self) -> bool {
+        if !self.can_close_empty_window() {
+            return false;
+        }
+        self.windows.empty_window_closed = true;
+        if let Some(ctx) = &self.ctx {
+            ctx.request_repaint_of(ViewportId::ROOT);
+        }
+        true
     }
 
     /// Quit the app (the app menu's Quit): ask about every document with unsaved work, each in
@@ -570,6 +606,12 @@ impl WordApp {
     /// Draw every window (see the module documentation): the root entry in the root viewport,
     /// every other one in its [`DocumentWindow`].
     pub(crate) fn windows_ui(&mut self, ui: &mut egui::Ui) {
+        if self.windows.empty_window_closed {
+            if !self.has_document() && self.dialog_host.is_empty() {
+                return;
+            }
+            self.windows.show_empty_window();
+        }
         let ctx = ui.ctx().clone();
         self.prune_windows();
         self.settle_windows();
@@ -656,7 +698,10 @@ impl WordApp {
     fn after_windows(&mut self) {
         self.prune_windows();
         self.settle_windows();
-        if let Some(active) = self.windows.list.active().map(WindowId::get) {
+        if self.windows.empty_window_closed {
+            self.session.windows.current = None;
+            self.session.windows.others.clear();
+        } else if let Some(active) = self.windows.list.active().map(WindowId::get) {
             self.enter_window(active);
             self.session.windows.current = Some(active);
             if self.session.windows.available {
@@ -758,9 +803,10 @@ impl WordApp {
         }
         self.focus_window(key);
         if !self.has_document() {
-            // Close an empty window only if another window remains.
             if self.windows.list.len() > 1 {
                 let _ = self.close_shown_document();
+            } else {
+                self.close_empty_window();
             }
             return;
         }

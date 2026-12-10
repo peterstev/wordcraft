@@ -10,7 +10,9 @@ by @piyushgoel2808 and the focused-input contribution by @dwchal. They use the
 shared Craft native menu implementation and its focused-window input dispatch.
 
 Closing the last document keeps the app open. File › Home appears if the Start
-screen preference is on. The native New and Open actions remain available.
+screen preference is on. The red close button or ⌘W can then close the empty window,
+with the app and its menus still running. File › New creates a window and
+File › Open opens one after you choose a file. ⌘Q quits WordCraft.
 
 | Action | Default native shortcut |
 | --- | --- |

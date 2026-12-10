@@ -679,6 +679,9 @@ impl WordApp {
             }
             "ui.backstage" => {
                 self.ui.backstage = p.get("value").and_then(Value::as_bool).unwrap_or(!self.ui.backstage);
+                if self.ui.backstage {
+                    self.windows.show_empty_window();
+                }
                 if let Some(pg) = s("page") {
                     self.ui.backstage_page = pg.into();
                 }
