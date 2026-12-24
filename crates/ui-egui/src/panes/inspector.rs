@@ -147,6 +147,7 @@ fn label_for(prop: &str) -> Option<&'static str> {
         "strike" => "Strikethrough",
         "doubleStrike" => "Double strikethrough",
         "color" => "Font color",
+        "colorSources" => "Theme color links",
         "highlight" => "Highlight",
         "shading" => "Shading",
         "vertAlign" => "Position",
