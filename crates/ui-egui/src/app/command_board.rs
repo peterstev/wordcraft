@@ -395,6 +395,25 @@ impl WordApp {
         ctx.data_mut(|data| data.get_temp_mut_or_default::<VecDeque<RibbonPainterRelease>>(RibbonPainterRelease::pending_key()).push_back(release));
     }
 
+    /// Whether Customize Keyboard is waiting for a shortcut in the active window.
+    #[cfg(target_os = "macos")]
+    pub fn native_menu_recording_shortcut(&self) -> bool {
+        crate::dialogs::keyboard_recording(&self.dialog_host)
+    }
+
+    /// Run a native menu selection through the same user command path as a ribbon menu.
+    #[cfg(target_os = "macos")]
+    pub fn run_native_menu_command(&mut self, ctx: &egui::Context, command: CommandRef) {
+        let mut output = FrameOutput::default();
+        output.fired.push(craft::ui::runtime::commands::Fired::new(
+            command,
+            FireSource::Menu,
+            craft::ui::runtime::commands::FirePhase::Press,
+            ctx.input(|input| input.time),
+        ));
+        self.run_fired(ctx, &output);
+    }
+
     /// Run what the runtime fired this frame, in order. Ribbon painter releases run in their
     /// originating window. Other app commands use the active window. Automation
     /// goes through [`WordApp::execute`] (never asks), every other source through
