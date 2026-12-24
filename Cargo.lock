@@ -2299,6 +2299,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-style-guide"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=e72d8eb664e75f7a41ef1dd60cdaa2528f52c7b1#e72d8eb664e75f7a41ef1dd60cdaa2528f52c7b1"
+dependencies = [
+ "craft-drawingml",
+ "craft-opc",
+ "craft-xml",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-svg"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=e72d8eb664e75f7a41ef1dd60cdaa2528f52c7b1#e72d8eb664e75f7a41ef1dd60cdaa2528f52c7b1"
@@ -8931,6 +8944,9 @@ dependencies = [
  "eframe",
  "egui",
  "log",
+ "muda",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "rfd",
  "serde_json",
  "tempfile",
@@ -9031,12 +9047,14 @@ dependencies = [
  "cfb",
  "chrono",
  "craft-codepage",
+ "craft-drawingml",
  "craft-font-catalog",
  "craft-font-store",
  "craft-keymap",
  "craft-mime",
  "craft-proof",
  "craft-ssip",
+ "craft-style-guide",
  "craft-zip",
  "encoding_rs",
  "getrandom 0.3.4",
