@@ -459,7 +459,7 @@ mod tests {
         crate::test_harness::frames(&mut h, 3);
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::W);
         crate::test_harness::frames(&mut h, 4);
-        h.state_mut().run("ui.backstage", json!({"page": "home"})).unwrap();
+        h.state_mut().run("ui.backstage", json!({"value": true, "page": "home"})).unwrap();
         crate::test_harness::frames(&mut h, 4);
         let at = h.get_by_label("Studio handbook").rect().center();
         let button =

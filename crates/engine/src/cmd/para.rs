@@ -201,16 +201,16 @@ pub fn specs() -> Vec<CommandSpec> {
             // `paragraph` (Borders and Shading › Apply to: Paragraph) shades the paragraphs anyway.
             if p::bool(v, "paragraph") != Some(true) {
                 if shades_text(s) {
-                    return super::format::apply(s, &|x| x.shading = c);
+                    return super::format::apply(s, &|x| x.set_shading(c));
                 }
                 // In a table the cells are shaded, to their edges, as in Word: a paragraph's shading stops at the
                 // cell's margins (#7873). No Color also takes off what the paragraphs carry.
                 if shades_cells(s) {
                     super::table::shade_cells(s, c)?;
-                    return if c.is_none() { fmt(s, &|p| p.shading = None) } else { sel_result(s) };
+                    return if c.is_none() { fmt(s, &|p| p.set_shading(None)) } else { sel_result(s) };
                 }
             }
-            fmt(s, &|p| p.shading = c)
+            fmt(s, &|p| p.set_shading(c))
         })
         .params(
             r#"{"color": "RRGGBB" | null, "paragraph"?: bool} (text selected inside one paragraph is shaded itself, as in Word; otherwise in a table the selected cells are shaded; `paragraph: true` shades the paragraphs instead, as Borders and Shading › Apply to: Paragraph)"#,

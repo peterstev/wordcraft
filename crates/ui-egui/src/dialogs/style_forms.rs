@@ -123,7 +123,7 @@ impl ModifyStyleForm {
             chr.insert("italic".into(), json!(self.italic));
         }
         // Automatic too, as the Font dialog sends it; an unparsable colour sends none.
-        if w.is_none_or(|w| w.color != self.color)
+        if w.is_none_or(|w| !self.color.trim().eq_ignore_ascii_case(&w.color))
             && let Some(c) = wordcraft_doc::TextColor::parse(&self.color).and_then(|c| serde_json::to_value(c).ok())
         {
             chr.insert("color".into(), c);

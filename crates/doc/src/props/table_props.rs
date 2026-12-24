@@ -1,5 +1,6 @@
 use super::char_props::PropChange;
 use super::color::Rgb;
+use super::color_source::{BlockColorSources, put, put_borders};
 use super::para_props::{Align, Borders};
 use super::{Deserialize, Serialize};
 
@@ -170,6 +171,11 @@ pub struct TableProps {
     pub space_before: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub space_after: Option<f32>,
+    // Keep existing positional arguments stable when adding theme metadata.
+    /// The theme colours `shading` and the borders' colours came from
+    /// ([`super::ParaProps::color_sources`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_sources: Option<Box<BlockColorSources>>,
 }
 
 /// Where a floating table sits; the text after it wraps around it.
@@ -313,6 +319,11 @@ pub struct CellProps {
     /// none).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub picture: Option<Box<CellPicture>>,
+    // Keep existing positional arguments stable when adding theme metadata.
+    /// The theme colours `shading` and the borders' colours came from
+    /// ([`super::ParaProps::color_sources`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_sources: Option<Box<BlockColorSources>>,
 }
 
 /// A tracked vertical merge or split of a table cell (ECMA-376 §17.13.5.3, `w:cellMerge`): the
@@ -385,6 +396,29 @@ pub enum PictureRepeat {
     /// Stretched over the area.
     Stretch,
 }
+
+/// Setters for a table's, a row's exceptions' and a cell's shading and borders, as
+/// [`super::ParaProps::set_shading`] and [`super::ParaProps::set_borders`] set a paragraph's.
+macro_rules! shading_and_borders {
+    ($t:ty) => {
+        impl $t {
+            /// Set the shading as a colour chosen: the theme colour it had goes.
+            pub fn set_shading(&mut self, shading: Option<Rgb>) {
+                self.shading = shading;
+                put(&mut self.color_sources, |s| &mut s.shading, None, BlockColorSources::is_empty);
+            }
+
+            /// Set the borders, their colours chosen: the theme colours they had go.
+            pub fn set_borders(&mut self, borders: Option<Borders>) {
+                self.borders = borders;
+                put_borders(&mut self.color_sources, Default::default());
+            }
+        }
+    };
+}
+
+shading_and_borders!(TableProps);
+shading_and_borders!(CellProps);
 
 impl CellProps {
     /// Resolve top, left, bottom and right margins against the current table defaults.

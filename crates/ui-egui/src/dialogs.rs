@@ -30,8 +30,12 @@ mod search_commands;
 pub(crate) mod set_default;
 mod simple_forms;
 pub(crate) mod style_forms;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod style_guide;
 mod styles;
 
+#[cfg(target_os = "macos")]
+pub(crate) use customize_keyboard::recording as keyboard_recording;
 pub(crate) use find::{NOT_IN_SEARCH, SEARCH_SUGGESTIONS, find_in_navigation_pane};
 pub use forms::{CustomPropertiesForm, TableForm, TableProperties};
 #[cfg(test)]
@@ -95,6 +99,8 @@ fn route(app: &mut WordApp, name: &str, params: &Value, parent: Option<DialogId>
         "find" | "replace" | "goto" => find_replace::open(app, name, params, parent),
         "password" | "encryptPassword" | "discardRecovery" | "reclaimBackups" => prompts::open(app, name, params, parent),
         "designSetDefault" | "resetDefaults" => set_default::open(app, name, params, parent),
+        #[cfg(not(target_arch = "wasm32"))]
+        "styleGuide" | "saveStyleGuide" => style_guide::open(app, name, params, parent),
         "newStyle" | "modifyStyle" => style_forms::open(app, name, params, parent),
         "manageStyles" => styles::open(app, name, params, parent),
         "templates" | "organizer" => dialogs_templates::open(app, name, params, parent),

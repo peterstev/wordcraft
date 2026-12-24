@@ -302,6 +302,8 @@ fn controls(tab: &str) -> Vec<Control> {
         ],
         "Design" => vec![
             m("Themes", "design.theme"),
+            #[cfg(not(target_arch = "wasm32"))]
+            m("Style Guide", "design.saveStyleGuide"),
             m("Theme Colors", "design.themeColors"),
             m("Theme Fonts", "design.themeFonts"),
             m("Paragraph Spacing", "design.paragraphSpacing"),

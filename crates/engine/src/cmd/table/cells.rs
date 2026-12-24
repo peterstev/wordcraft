@@ -64,7 +64,7 @@ pub(in crate::cmd) fn in_one_table(s: &Session) -> bool {
 
 /// Shade the selected cells, or with `None` take their shading off.
 pub(in crate::cmd) fn shade_cells(s: &mut Session, color: Option<wordcraft_doc::props::Rgb>) -> CmdResult {
-    with_cells(s, |cl| cl.props.shading = color)
+    with_cells(s, |cl| cl.props.set_shading(color))
 }
 
 pub(crate) fn cell_text(c: &wordcraft_doc::Cell) -> String {

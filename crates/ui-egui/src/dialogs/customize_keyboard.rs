@@ -20,6 +20,11 @@ const KEY: &str = "customizeKeyboard";
 /// The fields automation may set; the rest of the dialog's report is read only.
 const SETTABLE: [&str; 6] = ["search", "area", "command", "pressed", "assign", "remove"];
 
+#[cfg(target_os = "macos")]
+pub(crate) fn recording(host: &craft::ui::dialog::DialogHost) -> bool {
+    host.get_by_id::<CustomizeKeyboardDialog>(dialog_id(KEY)).is_some_and(|dialog| dialog.state.is_recording())
+}
+
 /// The dialog: the keymap it edits, the framework dialog's state and what `settle` still has to copy to the session.
 pub(crate) struct CustomizeKeyboardDialog {
     /// The board's keymap, cloned on the first pass (it needs the context's command board).

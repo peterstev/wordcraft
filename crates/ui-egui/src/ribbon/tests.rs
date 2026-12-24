@@ -2988,3 +2988,27 @@ fn typing_right_after_the_page_break_button_goes_on_the_new_page() {
     let text = h.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body);
     assert_eq!(text.trim_end_matches(['\r', '\n']), format!("Short paragraph.\n{}\nPage two", wordcraft_doc::para::PAGE_BREAK));
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn style_guide_dropdown_exposes_load_and_save_and_checks_current_palette() {
+    let app = WordApp::new(Session::new(wordcraft_doc::Document::new()), crate::Services::default());
+    let mut h = tab_harness(app, "Design");
+    click_button(&mut h, "Style Guide");
+    assert!(h.query_all(menu_row("Load Style Guide")).next().is_some());
+    assert!(h.query_all(menu_row("Save Style Guide")).next().is_some());
+    h.key_press(egui::Key::Escape);
+    crate::test_harness::frames(&mut h, 3);
+    assert!(h.query_all(menu_row("Save Style Guide")).next().is_none());
+    click_button(&mut h, "Colors");
+    click_row(&mut h, "Gallery");
+    click_button(&mut h, "Colors");
+    assert!(checked(&h).iter().any(|n| n == "Gallery"));
+    h.key_press(egui::Key::Escape);
+    crate::test_harness::frames(&mut h, 3);
+    click_button(&mut h, "Themes");
+    assert!(!checked(&h).iter().any(|n| n == "Gallery"));
+    click_row(&mut h, "Studio");
+    click_button(&mut h, "Themes");
+    assert!(checked(&h).iter().any(|n| n == "Studio"));
+}

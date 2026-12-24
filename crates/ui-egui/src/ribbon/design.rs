@@ -18,9 +18,27 @@ pub(super) fn design(row: &mut RibbonRow<'_>, app: &mut WordApp) {
             crate::tl!("Themes"),
             Some("design.theme"),
             |ui, _| {
-                for (name, ..) in wordcraft_engine::cmd::design::THEMES {
-                    MenuItem::command(CommandRef::with_params("design.theme", json!({"name": name}))).label(crate::tl!(name)).show(ui);
+                let settings = &app.session.doc.settings;
+                for (name, major, minor, accents) in wordcraft_engine::cmd::design::THEMES {
+                    let active = settings.major_font == *major && settings.minor_font == *minor && settings.theme_colors.get(4..10) == Some(accents);
+                    MenuItem::command(CommandRef::with_params("design.theme", json!({"name": name}))).label(crate::tl!(name)).check(active).show(ui);
                 }
+            },
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        menu_button(
+            ui,
+            Button::new(crate::tl!("Style Guide"))
+                .icon(IconId::new("documentTemplate"))
+                .tooltip(crate::tl!("Style Guide"))
+                .arrangement(Arrangement::Stacked),
+            crate::tl!("Style Guide"),
+            Some("design.saveStyleGuide"),
+            |ui, _| {
+                MenuItem::command(CommandRef::with_params("ui.dialog", json!({"name":"styleGuide"}))).label(crate::tl!("Load Style Guide…")).show(ui);
+                MenuItem::command(CommandRef::with_params("ui.dialog", json!({"name":"saveStyleGuide"})))
+                    .label(crate::tl!("Save Style Guide…"))
+                    .show(ui);
             },
         );
     });
@@ -33,8 +51,12 @@ pub(super) fn design(row: &mut RibbonRow<'_>, app: &mut WordApp) {
                 crate::tl!("Theme Colors"),
                 Some("design.themeColors"),
                 |ui, _| {
-                    for (name, ..) in wordcraft_engine::cmd::design::THEMES {
-                        MenuItem::command(CommandRef::with_params("design.themeColors", json!({"name": name}))).label(crate::tl!(name)).show(ui);
+                    let current = app.session.doc.settings.theme_colors.get(4..10);
+                    for (name, _, _, accents) in wordcraft_engine::cmd::design::THEMES {
+                        MenuItem::command(CommandRef::with_params("design.themeColors", json!({"name": name})))
+                            .label(crate::tl!(name))
+                            .check(current == Some(accents))
+                            .show(ui);
                     }
                 },
             );

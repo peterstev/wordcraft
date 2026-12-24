@@ -43,6 +43,8 @@ zeroize = { workspace = true }
 js-sys = "0.3"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft-drawingml = { git = "https://github.com/storytold/craft-libs", rev = "e72d8eb664e75f7a41ef1dd60cdaa2528f52c7b1", version = "=0.1.0" }
+craft-style-guide = { git = "https://github.com/storytold/craft-libs", rev = "e72d8eb664e75f7a41ef1dd60cdaa2528f52c7b1", version = "=0.1.0" }
 getrandom = { workspace = true }
 # Language packs (CP4.3): downloaded, verified and unpacked by the suite's font store.
 craft-font-store = { workspace = true }

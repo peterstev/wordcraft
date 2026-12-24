@@ -294,7 +294,10 @@ fn apply_plan(
     formatting: CellFormatting,
 ) -> Result<(), CmdError> {
     // The clipboard may outlive its source document. Resolve media keys before moving the cells.
-    let blocks = s.doc.adopt_fragment(frag);
+    let mut blocks = s.doc.adopt_fragment(frag);
+    for block in &mut blocks {
+        s.doc.fit_theme_colors(block);
+    }
     let src = lone_table(&blocks).ok_or_else(|| CmdError::Failed("the copied table is missing".into()))?;
     let t = s.doc.table_mut(story, tp)?;
     let first = match plan {

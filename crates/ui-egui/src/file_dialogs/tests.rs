@@ -1695,3 +1695,37 @@ fn in_the_browser_an_embedded_download_never_holds_up_closing_the_document() {
     assert!(a.closing.is_none(), "the Close ran once the document's save finished");
     assert!(!a.session.doc.plain_text(wordcraft_doc::StoryRef::Body).contains("Unsaved words."));
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn style_guide_save_uses_a_separate_picker_and_stays_with_the_requesting_document() {
+    let dir = scratch("style-guide-save");
+    let name = dir.join("Guide");
+    let path = name.with_extension("wss");
+    let (mut a, files) = async_app();
+    typed(&mut a);
+    let save = |a: &mut WordApp| {
+        a.run("ui.dialog", json!({"name":"saveStyleGuide"})).unwrap();
+    };
+    save(&mut a);
+    assert_eq!(request(&files, 0).kind, PickKind::Save);
+    assert!(request(&files, 0).file_name.unwrap().ends_with(".wss"));
+    answer(&files, None);
+    a.poll_file_dialog().unwrap().unwrap();
+    assert!(!path.exists());
+    save(&mut a);
+    answer(&files, Some(&name.to_string_lossy()));
+    a.poll_file_dialog().unwrap().unwrap();
+    assert!(a.session.dirty && a.session.path.is_none());
+    let original = std::fs::read(&path).unwrap();
+    assert!(!String::from_utf8_lossy(&original).contains(UNSAVED));
+    save(&mut a);
+    answer(&files, Some(&name.to_string_lossy()));
+    assert!(a.poll_file_dialog().unwrap().is_err(), "appending the extension did not confirm replacement");
+    save(&mut a);
+    a.execute("file.closeDocument", json!({"force": true})).unwrap();
+    answer(&files, Some(&path.to_string_lossy()));
+    assert!(a.poll_file_dialog().unwrap().is_err());
+    assert_eq!(std::fs::read(path).unwrap(), original);
+    std::fs::remove_dir_all(dir).unwrap();
+}

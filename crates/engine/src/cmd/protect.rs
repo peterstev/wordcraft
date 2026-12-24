@@ -404,6 +404,8 @@ fn check_formatting(s: &Session, id: &str, params: &Value) -> Result<(), CmdErro
         || matches!(
             id,
             "edit.pasteFormat"
+                | "design.applyGuideSizes"
+                | "design.applyStyleGuide"
                 | "layout.fitOnePage"
                 | "table.shading"
                 | "table.borders"

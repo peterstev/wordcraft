@@ -140,6 +140,9 @@ pub(crate) enum AfterPick {
     /// document through Manage Sources (#2640).
     #[cfg(not(target_arch = "wasm32"))]
     Sources,
+    /// Load or save a guide for the document that opened the chooser.
+    #[cfg(not(target_arch = "wasm32"))]
+    StyleGuide { document: u64, save: bool },
 }
 
 /// What to do once Save As has written the document.
@@ -495,6 +498,39 @@ impl WordApp {
             AfterPick::Recipients => {
                 let Some(path) = picked else { return Ok(json!({"cancelled": true})) };
                 self.load_recipients(json!({"path": path}))
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            AfterPick::StyleGuide { document, save } => {
+                let Some(path) = picked else { return Ok(json!({"cancelled": true})) };
+                if !self.has_document() || self.session.document_id() != document {
+                    let error = tl!("The document changed while the file dialog was open.").to_string();
+                    self.status(error.clone());
+                    return Err(error);
+                }
+                if save {
+                    let path = if std::path::Path::new(&path).extension().is_none() {
+                        let suggested = format!("{path}.wss");
+                        if std::path::Path::new(&suggested).exists() {
+                            let message = tl!("That style guide already exists. Choose the .wss file to confirm replacement.");
+                            self.status(message);
+                            crate::announce::say(self, message.to_string());
+                            return Err(message.to_string());
+                        }
+                        suggested
+                    } else {
+                        path
+                    };
+                    let result = self.run("design.saveStyleGuide", json!({"path":path}));
+                    if result.is_ok() {
+                        let message = tl!("Saved the style guide.");
+                        self.status(message);
+                        crate::announce::say(self, message.to_string());
+                    }
+                    result
+                } else {
+                    crate::dialogs::style_guide::preview_path(self, &path, None)?;
+                    Ok(json!({"dialog": "styleGuide"}))
+                }
             }
             AfterPick::Embedded { document, bytes } => {
                 let Some(path) = picked else { return Ok(json!({"cancelled": true})) };

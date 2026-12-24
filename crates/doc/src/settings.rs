@@ -197,6 +197,17 @@ pub struct Settings {
     /// it is laid out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub odf: Option<OdfLayout>,
+    // Keep existing positional arguments stable when adding theme metadata.
+    /// The theme colour `page_color` came from (`w:background/@w:themeColor`), as the file gave
+    /// it ([`crate::props::CharProps::color_sources`]). Set the colour through
+    /// [`Settings::set_page_color`], which drops it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_color_source: Option<crate::props::ColorSource>,
+    /// The colour scheme mapping (`w:clrSchemeMapping`, ECMA-376 §17.15.1.20): the theme colour
+    /// (an index into `theme_colors`) that text1, background1, text2, background2, accent1–6,
+    /// hyperlink and followedHyperlink each stand for. `None`: each stands for its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme_color_map: Option<[u8; 12]>,
 }
 
 /// A document opened from ODF, for the layout: rules of the standard that differ from Word's (a
@@ -336,6 +347,7 @@ impl Default for Settings {
             hyphenate_caps: true,
             consecutive_hyphen_limit: 0,
             page_color: None,
+            page_color_source: None,
             page_picture: None,
             watermark: None,
             major_font: styles::HEADING_FONT.into(),
@@ -343,6 +355,7 @@ impl Default for Settings {
             theme_ea_script: None,
             theme_colors: THEME_COLORS.to_vec(),
             theme_name: "Craft".into(),
+            theme_color_map: None,
             footnote_format: section::NumFormat::Decimal,
             endnote_format: section::NumFormat::LowerRoman,
             footnote_pr: section::NoteProps::default(),
@@ -371,5 +384,13 @@ impl Default for Settings {
             hide_grammar_errors: false,
             odf: None,
         }
+    }
+}
+
+impl Settings {
+    /// Set the page colour as a colour chosen: the theme colour it had goes.
+    pub fn set_page_color(&mut self, color: Option<Rgb>) {
+        self.page_color = color;
+        self.page_color_source = None;
     }
 }

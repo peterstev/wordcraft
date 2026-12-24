@@ -2,11 +2,13 @@
 
 use serde_json::{Value, json};
 use std::sync::Arc;
-use wordcraft_doc::props::{Border, BorderStyle, Borders, CharProps, LineSpacing, Rgb, TextColor};
+use wordcraft_doc::props::{Border, BorderStyle, Borders, CharProps, ColorSource, LineSpacing, Rgb, TextColor, ThemeColor, ThemeRef};
 use wordcraft_doc::{StyleKind, Watermark, styles};
 
 use super::sel_result;
 use crate::{CmdError, CmdResult, CommandSpec, Session, p};
+
+pub mod style_guide;
 
 /// Our own themes: (name, heading font, body font, accent colours).
 pub const THEMES: &[(&str, &str, &str, [Rgb; 6])] = &[
@@ -61,7 +63,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("design.themeColors", "Colors", "Design › Document Formatting", |s, v| {
             let name = p::req_str(v, "name")?;
             let t = THEMES.iter().find(|t| t.0.eq_ignore_ascii_case(name)).ok_or_else(|| CmdError::Params(format!("unknown colours `{name}`")))?;
-            set_accent(s, t.3[0]);
+            set_accents(s, &t.3);
             sel_result(s)
         })
         .params(r#"{"name": string (see design.themes)}"#),
@@ -71,10 +73,25 @@ pub fn specs() -> Vec<CommandSpec> {
             .params(r#"{"value": "default|none|compact|tight|open|relaxed|double"}"#),
         CommandSpec::new("design.scaleFontSizes", "Scale Font Sizes", "Design › Document Formatting", scale_font_sizes)
             .params(r#"{"delta": pt (-1638..1638, not 0) | "percent": number (-99..1000, not 0; 10 = +10%)} (exactly one)"#),
+        CommandSpec::new("design.previewGuideSizes", "Preview Guide Font Sizes", "Design › Document Formatting", style_guide::preview_sizes)
+            .params(style_guide::SIZE_PARAMS)
+            .pure(),
+        CommandSpec::new("design.applyGuideSizes", "Apply Guide Font Sizes", "Design › Document Formatting", style_guide::apply_sizes)
+            .params(style_guide::SIZE_PARAMS),
+        CommandSpec::new("design.applyStyleGuide", "Apply Style Guide", "Design › Themes", style_guide::apply_guide)
+            .params("The resolved theme and mapped styles returned by design.readStyleGuide"),
+        #[cfg(not(target_arch = "wasm32"))]
+        CommandSpec::new("design.readStyleGuide", "Read Style Guide", "Design › Themes", style_guide::read_guide)
+            .params(r#"{"path": path to a .wss or .json style guide}"#)
+            .pure(),
+        #[cfg(not(target_arch = "wasm32"))]
+        CommandSpec::new("design.saveStyleGuide", "Save Style Guide", "Design › Themes", style_guide::save_guide)
+            .params(r#"{"path": path to a .wss file} — export the document theme and named page styles without saving the document"#)
+            .pure(),
         CommandSpec::new("design.watermark", "Watermark", "Design › Page Background", watermark)
             .params(r#"{"text"?: string, "remove"?: bool, "diagonal"?: bool, "color"?: "RRGGBB"}"#),
         CommandSpec::new("design.pageColor", "Page Color", "Design › Page Background", |s, v| {
-            s.doc.settings.page_color = p::str(v, "color").and_then(Rgb::parse);
+            s.doc.settings.set_page_color(p::str(v, "color").and_then(Rgb::parse));
             s.doc.settings.page_picture = None;
             sel_result(s)
         })
@@ -109,23 +126,55 @@ fn set_fonts(s: &mut Session, heading: &str, body: &str) {
     }
 }
 
+fn set_style_color(chr: &mut CharProps, rgb: Rgb, theme: Option<ThemeRef>) {
+    let shown = Some(TextColor::Rgb(rgb));
+    chr.set_color(shown);
+    if let Some(theme) = theme {
+        chr.edit_color_sources(|sources| sources.color = Some(ColorSource { theme, value: shown, shown }));
+    }
+}
+
+fn set_accents(s: &mut Session, accents: &[Rgb; 6]) {
+    let colors = &mut s.doc.settings.theme_colors;
+    if colors.len() < 12 {
+        colors.extend_from_slice(&wordcraft_doc::THEME_COLORS[colors.len()..]);
+    }
+    colors[4..10].copy_from_slice(accents);
+    set_accent(s, accents[0]);
+    s.doc.refresh_theme_colors();
+}
+
+/// Older built-in headings use a fixed default blue. Link that default on first
+/// use, keeping custom style colors and existing theme references intact.
 fn set_accent(s: &mut Session, accent: Rgb) {
+    let map = s.doc.settings.theme_color_map.as_ref();
+    let first = ThemeColor::ALL.into_iter().find(|c| c.scheme_index(map) == 4).map(|color| ThemeRef { color, tint: None, shade: None });
     for st in &mut Arc::make_mut(&mut s.doc.styles).styles {
         if st.id.starts_with("Heading") && st.id.len() == 8 && st.id.as_bytes().get(7).is_some_and(|d| *d <= b'5')
             || st.id == "IntenseQuote"
             || st.id == "IntenseEmphasis"
             || st.id == "IntenseReference"
         {
-            st.chr.color = Some(TextColor::Rgb(accent));
-            if let Some(b) = st.para.borders.as_mut() {
-                for e in [&mut b.top, &mut b.bottom].into_iter().flatten() {
-                    e.color = Some(accent);
+            let themed = |source: Option<&wordcraft_doc::props::ColorSource>, now: Option<TextColor>| source.is_some_and(|c| c.holds(now));
+            if st.builtin
+                && st.chr.color == Some(TextColor::Rgb(styles::HEADING_BLUE))
+                && !themed(st.chr.color_sources.as_deref().and_then(|c| c.color.as_ref()), st.chr.color)
+            {
+                set_style_color(&mut st.chr, accent, first);
+            }
+            let sources = st.para.color_sources.as_deref().map(|c| c.borders).unwrap_or_default();
+            if let Some(mut b) = st.para.borders {
+                for (e, source) in [(&mut b.top, sources.top), (&mut b.bottom, sources.bottom)] {
+                    if let Some(e) = e.as_mut()
+                        && !themed(source.as_ref(), e.color.map(TextColor::Rgb))
+                    {
+                        e.color = Some(accent);
+                    }
                 }
+                // The edges given the accent lose any theme colour they had; the others keep theirs.
+                st.para.replace_borders(Some(b));
             }
         }
-    }
-    if let Some(c) = s.doc.settings.theme_colors.get_mut(4) {
-        *c = accent;
     }
 }
 
@@ -133,15 +182,8 @@ fn theme(s: &mut Session, v: &Value) -> CmdResult {
     let name = p::req_str(v, "name")?;
     let t = THEMES.iter().find(|t| t.0.eq_ignore_ascii_case(name)).ok_or_else(|| CmdError::Params(format!("unknown theme `{name}`")))?;
     set_fonts(s, t.1, t.2);
-    set_accent(s, t.3[0]);
     s.doc.settings.theme_name = t.0.into();
-    let mut colors = s.doc.settings.theme_colors.clone();
-    for (i, c) in t.3.iter().enumerate() {
-        if let Some(x) = colors.get_mut(4 + i) {
-            *x = *c;
-        }
-    }
-    s.doc.settings.theme_colors = colors;
+    set_accents(s, &t.3);
     sel_result(s)
 }
 
@@ -326,7 +368,7 @@ fn page_borders(s: &mut Session, v: &Value) -> CmdResult {
         Some(x) => return Err(CmdError::Params(format!("unknown `applyTo` `{x}`"))),
     };
     for block in blocks {
-        s.doc.section_mut(block).page_borders = borders;
+        s.doc.section_mut(block).set_page_borders(borders);
     }
     sel_result(s)
 }

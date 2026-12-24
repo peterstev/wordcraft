@@ -848,6 +848,12 @@ pub struct SectionProps {
     /// the end of the document, `Some(false)` never.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub balance_columns: Option<bool>,
+    // Keep existing positional arguments stable when adding theme metadata.
+    /// The theme colours the page borders' colours came from, as the file gave them
+    /// ([`crate::props::BorderColorSources`]), so saving writes them back. Set the borders
+    /// through [`SectionProps::set_page_borders`], which drops them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_border_sources: Option<Box<crate::props::BorderColorSources>>,
 }
 
 impl Default for SectionProps {
@@ -880,6 +886,7 @@ impl Default for SectionProps {
             valign: PageVAlign::Top,
             form_prot: None,
             page_borders: None,
+            page_border_sources: None,
             rtl: false,
             text_direction: crate::props::TextDirection::Horizontal,
             text_direction_set: false,
@@ -905,6 +912,13 @@ fn is_horizontal(d: &crate::props::TextDirection) -> bool {
 }
 
 impl SectionProps {
+    /// Set the page borders, their colours chosen: the theme colours they had go. A change of a
+    /// border's width or style alone keeps its theme colour: change it in place.
+    pub fn set_page_borders(&mut self, borders: Option<Borders>) {
+        self.page_borders = borders;
+        self.page_border_sources = None;
+    }
+
     /// Join the section before this one into it, as when the break between them is deleted:
     /// this section's setup stays, as in Word, and the headers and footers it leaves out (linked
     /// to the previous section) are taken from `before`, so its text keeps showing them.
