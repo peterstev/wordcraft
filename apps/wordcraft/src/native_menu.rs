@@ -63,7 +63,22 @@ fn edit_enabled_mask(app: &WordApp, field: bool) -> u8 {
 fn edit_chords(keymap: Option<&Keymap>) -> [Option<Chord>; 7] {
     let mut chords = [None; 7];
     for (i, (id, _, default)) in EDIT_ITEMS.into_iter().flatten().enumerate() {
-        chords[i] = keymap.map_or(default, |km| km.shown_chord(&CommandRef::new(id)));
+        chords[i] = keymap.map_or(default, |km| {
+            use craft::ui::runtime::commands::{CommandSet as _, EditCommands};
+            let command = CommandRef::new(id);
+            let shown = km.shown_chord(&command);
+            match id {
+                // The editor also registers Select All. Its binding can own the same shortcut as the document.
+                "select.all" if km.bindings(&command) == km.default_bindings(&command) => {
+                    shown.or_else(|| km.shown_chord(&CommandRef::new(EditCommands::SelectAll.id())))
+                }
+                // Both ⌘Y and ⇧⌘Z are defaults. Show the Mac convention if it still runs Redo.
+                "edit.redo" if km.bindings(&command) == km.default_bindings(&command) => {
+                    default.filter(|key| km.holder(key).as_ref() == Some(&command)).or(shown)
+                }
+                _ => shown,
+            }
+        });
     }
     chords
 }
@@ -226,7 +241,10 @@ fn page_command(
 #[cfg(target_os = "macos")]
 fn field_focused(ctx: &egui::Context, app: &WordApp) -> bool {
     let host = WindowHost::of(ctx);
-    in_field(host.typing(), app.page_has_keys(host.key_window()))
+    let key = host.key_window();
+    // A field can take focus after the page was drawn. Only the key viewport can
+    // answer from live egui focus. Other windows need their own saved page state.
+    (key == ctx.viewport_id() && ctx.text_edit_focused()) || in_field(host.typing(), app.page_has_keys(key))
 }
 
 /// Sends `input` to the window that has the keys, as craft's menu driver sends key equivalents and ⌘V.
@@ -966,6 +984,33 @@ mod tests {
         let layout = layout(&translate);
         let about = layout.bar.items().into_iter().find(|item| item.role == Some(ItemRole::About)).unwrap();
         assert_eq!(about.label, "Über WordCraft");
+    }
+
+    #[test]
+    fn native_edit_shortcuts_follow_custom_assignments_and_removals() {
+        use craft::keymap::{Binding, CommandDef, Platform, Policy, Scope, Scopes};
+        use craft::ui::runtime::commands::{CommandSet as _, EditCommands};
+
+        let binding = |s| Binding::parse(s).unwrap();
+        let defs = vec![
+            CommandDef::new(EditCommands::SelectAll.id(), "Select All", Scope::app()).with_default(binding("Cmd+A")),
+            CommandDef::new("select.all", "Select All", Scope::app()).with_default(binding("Cmd+A")),
+            CommandDef::new("edit.redo", "Redo", Scope::app()).with_default(binding("Cmd+Y")).with_default(binding("Cmd+Shift+Z")),
+        ];
+        let mut map = Keymap::new(defs, Scopes::new(), Platform::Mac);
+        for (id, shortcut) in [("select.all", "Cmd+Shift+A"), ("edit.redo", "Cmd+Alt+Y")] {
+            let command = CommandRef::new(id);
+            let shown = |map: &Keymap| {
+                let layout = layout_with(&str::to_owned, ALL_EDIT_ENABLED, &edit_chords(Some(map)));
+                layout.bar.items().into_iter().find(|item| item.command.id == id).unwrap().shortcut
+            };
+            let custom = binding(shortcut);
+            let chord = custom.trigger.chord;
+            map.set_bindings(&command, vec![custom], Policy::Steal).unwrap();
+            assert_eq!(shown(&map), Some(chord));
+            map.set_bindings(&command, vec![], Policy::Steal).unwrap();
+            assert_eq!(shown(&map), None);
+        }
     }
 
     #[test]
