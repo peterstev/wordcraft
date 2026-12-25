@@ -18,7 +18,7 @@ use egui::Ui;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wordcraft_engine::cmd::design::style_guide::{
-    Alignment, FontRole, GUIDE_EXTENSIONS, GuidePlan, GuidePreview, GuideSelection, GuideStyle, LineSpacing, Paragraph,
+    Alignment, FontRole, GUIDE_EXTENSIONS, GuidePlan, GuidePreview, GuideSelection, GuideStyle, LineSpacing, Paragraph, publisher_link,
 };
 
 use super::host::{Asks, Filed, WordForm, open_form};
@@ -210,12 +210,17 @@ impl StyleGuideForm {
         }
     }
 
-    fn fonts(&mut self, ui: &mut Ui) {
+    fn fonts(&mut self, ui: &mut Ui, asks: &mut Vec<Asks>) {
         if self.guide.font_checks.is_empty() {
             return;
         }
         Divider::horizontal().show(ui);
-        Text::new(self.font_summary()).role(TypeRole::BodyStrong).show(ui);
+        Row::new().gap(Gap::Item).show(ui, |ui, _| {
+            Text::new(self.font_summary()).role(TypeRole::BodyStrong).show(ui);
+            if !self.guide.substitutions.is_empty() && Button::new(tl!("Add Font…")).show(ui).clicked() {
+                asks.push(Asks::Run("font.add".into(), json!({})));
+            }
+        });
         for check in &self.guide.font_checks {
             let font = &check.family;
             let key = format!("font-{font}");
@@ -239,19 +244,50 @@ impl StyleGuideForm {
                         .collect();
                     uses.extend(check.roles.iter().map(|key| role_name(key)));
                     Text::new(uses.join(", ")).show(ui);
+                    let mut linked = false;
                     for role in &check.theme_roles {
-                        if let Some(source) = self.guide.plan.font_sources.get(role)
-                            && let Some(fallback) = &source.fallback
-                        {
+                        let Some(source) = self.guide.plan.font_sources.get(role) else { continue };
+                        if check.theme_roles.len() > 1 {
+                            Text::new(match role {
+                                FontRole::Major => tl!("Theme headings"),
+                                FontRole::Minor => tl!("Theme body"),
+                            })
+                            .role(TypeRole::BodyStrong)
+                            .show(ui);
+                        }
+                        if let Some(fallback) = &source.fallback {
                             Text::new(crate::i18n::fmt(tl!("Suggested by the guide · {font}"), &[("font", fallback)])).show(ui);
                         }
+                        if let Some(notes) = &source.install_notes {
+                            Text::new(crate::i18n::fmt(tl!("Guide notes · {notes}"), &[("notes", notes)])).show(ui);
+                        }
+                        if let Some(raw) = &source.publisher_url {
+                            linked |= publisher_button(ui, raw, true);
+                        }
+                    }
+                    if !linked && let Some(url) = &check.publisher_url {
+                        if check.restricted {
+                            Text::new(tl!("Check the publisher’s licence restrictions before use.")).show(ui);
+                        }
+                        linked = publisher_button(ui, url, false);
+                    }
+                    if !check.store_styles.is_empty() {
+                        let styles =
+                            check.store_styles.iter().map(|s| if s == "Bold" { tl!("Bold") } else { tl!("Regular") }).collect::<Vec<_>>().join(", ");
+                        Text::new(crate::i18n::fmt(
+                            tl!("Find {font} in the launcher’s Fonts tab ({styles}). Make it available to all apps."),
+                            &[("font", font), ("styles", &styles)],
+                        ))
+                        .show(ui);
+                    } else if !linked && check.shown_as.is_some() {
+                        Text::new(tl!("Ask the designer for a licensed font file, then choose Add Font.")).show(ui);
                     }
                 });
             }
         }
     }
 
-    fn warnings(&mut self, ui: &mut Ui) {
+    fn warnings(&mut self, ui: &mut Ui, asks: &mut Vec<Asks>) {
         for row in self.source.styles.iter().filter(|r| r.style_id.is_none()) {
             Checkbox::new(Bind::given(false))
                 .label(format!("{} · {}", role_name(&row.role), tl!("No matching document style")))
@@ -261,7 +297,7 @@ impl StyleGuideForm {
         if self.save {
             return;
         }
-        self.fonts(ui);
+        self.fonts(ui, asks);
         if !self.guide.affected.is_empty() {
             let count = self.guide.affected.len();
             let label = if count == 1 {
@@ -307,7 +343,7 @@ impl WordForm for StyleGuideForm {
             Text::new(self.source.name.clone()).role(TypeRole::Heading).show(ui);
             if self.source.styles.iter().all(|r| r.style_id.is_none()) {
                 Text::new(tl!("No styles in this guide match the document.")).show(ui);
-                self.warnings(ui);
+                self.warnings(ui, asks);
                 return;
             }
             Row::new().gap(Gap::Item).show(ui, |ui, _| {
@@ -324,7 +360,7 @@ impl WordForm for StyleGuideForm {
                 self.styles(ui, false);
                 Divider::horizontal().show(ui);
                 self.styles(ui, true);
-                self.warnings(ui);
+                self.warnings(ui, asks);
             });
             Divider::horizontal().show(ui);
             Text::new(self.selected_count()).role(TypeRole::BodyStrong).show(ui);
@@ -383,6 +419,18 @@ impl WordForm for StyleGuideForm {
             crate::announce::say(app, message.to_string());
         }
     }
+}
+
+fn publisher_button(ui: &mut Ui, raw: &str, from_guide: bool) -> bool {
+    let Some((host, url)) = publisher_link(raw) else {
+        Text::new(tl!("This link is unavailable. Ask the designer for a valid HTTPS address.")).show(ui);
+        return false;
+    };
+    let label = if from_guide { tl!("Open guide link · {host}") } else { tl!("Open publisher page · {host}") };
+    if Button::new(crate::i18n::fmt(label, &[("host", &host)])).tooltip(url.clone()).show(ui).clicked() {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+    }
+    true
 }
 
 fn disclosure(ui: &mut Ui, expanded: &mut BTreeSet<String>, key: &str, name: &str) {

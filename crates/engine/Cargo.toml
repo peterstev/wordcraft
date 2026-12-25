@@ -47,7 +47,7 @@ js-sys = "0.3"
 craft-drawingml = { git = "https://github.com/storytold/craft-libs", rev = "8173df5134a9706c48148be52b90af118d234233", version = "=0.1.0" }
 getrandom = { workspace = true }
 # Language packs (CP4.3): downloaded, verified and unpacked by the suite's font store.
-craft-font-store = { workspace = true }
+craft-font-store = { workspace = true, features = ["bundled-index"] }
 craft-font-catalog = { workspace = true }
 # The local time zone's offset for Insert ▸ Date & Time and date fields (#1707); the web asks the browser's Date.
 chrono = { workspace = true, features = ["clock"] }

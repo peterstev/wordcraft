@@ -1,7 +1,9 @@
 //! Preview and apply document theme settings and named styles in one edit.
 
+mod fonts;
 mod paragraph;
 pub use craft_style_guide::{Alignment, LineSpacing, Paragraph};
+pub use fonts::{GuideFontCheck, GuideFontSource, publisher_link};
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -89,28 +91,6 @@ impl GuideSelection {
 pub enum FontRole {
     Major,
     Minor,
-}
-
-/// Selected uses of one requested family. Only a selected theme brings
-/// sourcing advice from the guide. Explicit faces keep their own names.
-#[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GuideFontCheck {
-    pub family: String,
-    pub shown_as: Option<String>,
-    pub theme_roles: Vec<FontRole>,
-    pub roles: Vec<String>,
-}
-
-#[derive(Clone, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct GuideFontSource {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub publisher_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub install_notes: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fallback: Option<String>,
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
@@ -502,35 +482,6 @@ fn from_guide(s: &Session, guide: craft_style_guide::Guide) -> Result<GuidePlan,
 }
 
 impl GuidePlan {
-    fn font_checks(&self, s: &Session) -> Vec<GuideFontCheck> {
-        let mut checks = Vec::<GuideFontCheck>::new();
-        let mut record = |font: &str, theme: Option<FontRole>, role: Option<&str>| {
-            if font.trim().is_empty() {
-                return;
-            }
-            let check = match checks.iter_mut().find(|c| c.family == font) {
-                Some(found) => found,
-                None => {
-                    checks.push(GuideFontCheck { family: font.to_owned(), shown_as: crate::cmd::font::shown_as(&s.doc, font), ..Default::default() });
-                    let Some(last) = checks.last_mut() else { return };
-                    last
-                }
-            };
-            check.theme_roles.extend(theme);
-            check.roles.extend(role.map(str::to_owned));
-        };
-        if self.fonts() {
-            record(&self.heading_font, Some(FontRole::Major), None);
-            record(&self.body_font, Some(FontRole::Minor), None);
-        }
-        for row in self.styles.iter().filter(|r| self.includes(r) && r.style_id.is_some()) {
-            if let Some(family) = &row.font {
-                record(family, None, Some(&row.role));
-            }
-        }
-        checks
-    }
-
     /// Recompute from the original preview, without reopening the source file.
     pub fn preview(&self, s: &Session, selection: Option<GuideSelection>) -> Result<GuidePreview, CmdError> {
         let mut plan = self.clone();
