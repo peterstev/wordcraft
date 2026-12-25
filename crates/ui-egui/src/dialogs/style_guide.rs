@@ -141,7 +141,7 @@ impl StyleGuideForm {
             && if self.save {
                 !self.selection.roles.is_empty()
             } else {
-                !self.selection.is_empty() && (self.guide.changes || self.guide.instructions_changed)
+                !self.selection.is_empty() && (self.guide.changes || self.guide.instructions_changed || self.missing())
             }
     }
 
@@ -263,117 +263,55 @@ impl StyleGuideForm {
         Notice::new(Tone::Warn, names).title(self.font_summary()).layout(NoticeLayout::Bar).announce(Politeness::Polite).show(ui);
     }
 
-    fn review_fonts(&mut self, ui: &mut Ui, asks: &mut Vec<Asks>) {
-        Stack::new().least_width(LeastWidth::Line).gap(Gap::Stack).pad(Pad::Regular).show(ui, |ui, _| {
-            if self.missing() {
-                Notice::new(Tone::Warn, tl!("Load the original fonts or apply the guide with the substitutes below. Line breaks may change."))
-                    .title(self.font_summary())
-                    .announce(Politeness::Polite)
-                    .show(ui);
-            } else {
-                Notice::new(Tone::Good, tl!("All requested font families are available.")).announce(Politeness::Polite).show(ui);
+    fn font_info(&self, ui: &mut Ui, check: &wordcraft_engine::cmd::design::style_guide::GuideFontCheck) {
+        let font = &check.family;
+        if !check.simulated_bold.is_empty() {
+            let names = check.simulated_bold.iter().map(|r| role_name(r)).collect::<Vec<_>>().join(", ");
+            Text::new(crate::i18n::fmt(tl!("WordCraft will simulate bold for {styles}."), &[("styles", &names)])).show(ui);
+        }
+        let mut linked = false;
+        for role in &check.theme_roles {
+            let Some(source) = self.guide.plan.font_sources.get(role) else { continue };
+            if check.theme_roles.len() > 1 {
+                Text::new(match role {
+                    FontRole::Major => tl!("Theme headings"),
+                    FontRole::Minor => tl!("Theme body"),
+                })
+                .role(TypeRole::BodyStrong)
+                .show(ui);
             }
-            self.fonts(ui, asks, true);
-            if let Some(error) = &self.error {
-                Notice::new(Tone::Bad, error.clone()).show(ui);
-            } else if self.missing() {
-                Text::new(tl!("The document keeps the original font names.")).show(ui);
+            if let Some(fallback) = &source.fallback {
+                Text::new(crate::i18n::fmt(tl!("Suggested by the guide · {font}"), &[("font", fallback)])).show(ui);
             }
-        });
+            if let Some(notes) = &source.install_notes {
+                Text::new(crate::i18n::fmt(tl!("Guide notes · {notes}"), &[("notes", notes)])).show(ui);
+            }
+            if let Some(raw) = &source.publisher_url {
+                linked |= publisher_button(ui, raw, true);
+            }
+        }
+        if !linked && let Some(url) = &check.publisher_url {
+            if check.restricted {
+                Text::new(tl!("Check the publisher’s licence restrictions before use.")).show(ui);
+            }
+            linked = publisher_button(ui, url, false);
+        }
+        if !check.store_styles.is_empty() {
+            let styles = check.store_styles.iter().map(|s| if s == "Bold" { tl!("Bold") } else { tl!("Regular") }).collect::<Vec<_>>().join(", ");
+            Text::new(crate::i18n::fmt(
+                tl!("Find {font} in the launcher’s Fonts tab ({styles}). Make it available to all apps."),
+                &[("font", font), ("styles", &styles)],
+            ))
+            .show(ui);
+        } else if !linked && (check.shown_as.is_some() || !check.simulated_bold.is_empty()) {
+            Text::new(tl!("Ask the designer for a licensed font file.")).show(ui);
+        }
     }
 
-    fn fonts(&mut self, ui: &mut Ui, asks: &mut Vec<Asks>, review: bool) {
-        if self.guide.font_checks.is_empty() {
-            return;
-        }
-        Divider::horizontal().show(ui);
-        Row::new().gap(Gap::Item).show(ui, |ui, _| {
-            if !review {
-                Text::new(self.font_summary()).role(TypeRole::BodyStrong).show(ui);
-            }
-            let load = if review { tl!("Load Fonts…") } else { tl!("Add Font…") };
-            if Button::new(load).show(ui).clicked() {
-                asks.push(Asks::Run("font.add".into(), json!({})));
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            if Button::new(tl!("Refresh fonts")).show(ui).clicked() {
-                asks.push(Asks::Act(1));
-            }
-        });
-        if let Some(note) = &self.refresh_note {
-            Text::new(note.clone()).show(ui);
-        }
-        for check in &self.guide.font_checks {
-            if review && self.missing() && check.shown_as.is_none() && check.simulated_bold.is_empty() {
-                continue;
-            }
-            let font = &check.family;
-            let key = format!("font-{font}");
-            Row::new().gap(Gap::Item).show(ui, |ui, _| {
-                disclosure(ui, &mut self.expanded, &key, font);
-                let message = match &check.shown_as {
-                    Some(substitute) => crate::i18n::fmt(tl!("{font} · shown as {substitute}"), &[("font", font), ("substitute", substitute)]),
-                    None if !check.simulated_bold.is_empty() => crate::i18n::fmt(tl!("{font} · simulated bold"), &[("font", font)]),
-                    None => crate::i18n::fmt(tl!("{font} · available"), &[("font", font)]),
-                };
-                Text::new(message).show(ui);
-            });
-            if self.expanded.contains(&key) {
-                Stack::new().pad(Pad::Regular).gap(Gap::Tight).show(ui, |ui, _| {
-                    let mut uses: Vec<_> = check
-                        .theme_roles
-                        .iter()
-                        .map(|role| match role {
-                            FontRole::Major => tl!("Theme headings"),
-                            FontRole::Minor => tl!("Theme body"),
-                        })
-                        .collect();
-                    uses.extend(check.roles.iter().map(|key| role_name(key)));
-                    Text::new(uses.join(", ")).show(ui);
-                    if !check.simulated_bold.is_empty() {
-                        let names = check.simulated_bold.iter().map(|r| role_name(r)).collect::<Vec<_>>().join(", ");
-                        Text::new(crate::i18n::fmt(tl!("WordCraft will simulate bold for {styles}."), &[("styles", &names)])).show(ui);
-                    }
-                    let mut linked = false;
-                    for role in &check.theme_roles {
-                        let Some(source) = self.guide.plan.font_sources.get(role) else { continue };
-                        if check.theme_roles.len() > 1 {
-                            Text::new(match role {
-                                FontRole::Major => tl!("Theme headings"),
-                                FontRole::Minor => tl!("Theme body"),
-                            })
-                            .role(TypeRole::BodyStrong)
-                            .show(ui);
-                        }
-                        if let Some(fallback) = &source.fallback {
-                            Text::new(crate::i18n::fmt(tl!("Suggested by the guide · {font}"), &[("font", fallback)])).show(ui);
-                        }
-                        if let Some(notes) = &source.install_notes {
-                            Text::new(crate::i18n::fmt(tl!("Guide notes · {notes}"), &[("notes", notes)])).show(ui);
-                        }
-                        if let Some(raw) = &source.publisher_url {
-                            linked |= publisher_button(ui, raw, true);
-                        }
-                    }
-                    if !linked && let Some(url) = &check.publisher_url {
-                        if check.restricted {
-                            Text::new(tl!("Check the publisher’s licence restrictions before use.")).show(ui);
-                        }
-                        linked = publisher_button(ui, url, false);
-                    }
-                    if !check.store_styles.is_empty() {
-                        let styles =
-                            check.store_styles.iter().map(|s| if s == "Bold" { tl!("Bold") } else { tl!("Regular") }).collect::<Vec<_>>().join(", ");
-                        Text::new(crate::i18n::fmt(
-                            tl!("Find {font} in the launcher’s Fonts tab ({styles}). Make it available to all apps."),
-                            &[("font", font), ("styles", &styles)],
-                        ))
-                        .show(ui);
-                    } else if !linked && (check.shown_as.is_some() || !check.simulated_bold.is_empty()) {
-                        Text::new(tl!("Ask the designer for a licensed font file.")).show(ui);
-                    }
-                });
-            }
+    fn bold_warnings(&self, ui: &mut Ui) {
+        for check in self.guide.font_checks.iter().filter(|check| !check.simulated_bold.is_empty()) {
+            let names = check.simulated_bold.iter().map(|r| role_name(r)).collect::<Vec<_>>().join(", ");
+            Text::new(crate::i18n::fmt(tl!("{font} · simulated bold for {styles}"), &[("font", &check.family), ("styles", &names)])).show(ui);
         }
     }
 
@@ -403,7 +341,7 @@ impl StyleGuideForm {
         crate::announce::say(app, self.error.clone().unwrap_or(summary));
     }
 
-    fn warnings(&mut self, ui: &mut Ui, asks: &mut Vec<Asks>) {
+    fn warnings(&mut self, ui: &mut Ui) {
         for row in self.source.styles.iter().filter(|r| r.style_id.is_none()) {
             Checkbox::new(Bind::given(false))
                 .label(format!("{} · {}", role_name(&row.role), tl!("No matching document style")))
@@ -432,7 +370,7 @@ impl StyleGuideForm {
             }
             return;
         }
-        self.fonts(ui, asks, false);
+        self.bold_warnings(ui);
         if !self.guide.affected.is_empty() {
             let count = self.guide.affected.len();
             let label = if count == 1 {
@@ -456,52 +394,8 @@ impl StyleGuideForm {
     }
 }
 
-// A separate form keeps the host from replacing the selection dialog when
-// opening the review. Back, Escape and a cancelled picker never apply the guide.
-#[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
-struct FontReview(StyleGuideForm);
-
-impl WordForm for FontReview {
-    fn key(&self) -> &'static str {
-        "styleGuideFonts"
-    }
-
-    fn title(&self) -> Label {
-        tl!("Review Fonts").into()
-    }
-
-    fn ok_label(&self) -> Option<Label> {
-        Some(if self.0.missing() { tl!("Use Substitutions").into() } else { tl!("Apply Style Guide").into() })
-    }
-
-    fn cancel_label(&self) -> Option<Label> {
-        Some(tl!("Back").into())
-    }
-
-    fn body(&mut self, ui: &mut Ui, _cx: &mut FormCx<'_, '_>, asks: &mut Vec<Asks>) -> bool {
-        self.0.review_fonts(ui, asks);
-        self.0.enabled()
-    }
-
-    fn prepare_mut(&mut self, app: &mut WordApp) {
-        self.0.prepare_mut(app);
-    }
-
-    fn check(&self, app: &WordApp) -> Result<(), Label> {
-        self.0.check_target(app)
-    }
-
-    fn commands(&self) -> Vec<(String, Value)> {
-        self.0.commands()
-    }
-
-    fn applied(&mut self, app: &mut WordApp, filed: Filed, outcome: Result<&[Value], &str>) {
-        self.0.applied(app, filed, outcome);
-        if filed == Filed::Ok && outcome.is_ok() {
-            app.dialog_host.close_by_id(dialog_id(self.0.key()));
-        }
-    }
-}
+mod review;
+pub(crate) use review::picked_font;
 
 impl WordForm for StyleGuideForm {
     fn key(&self) -> &'static str {
@@ -544,7 +438,7 @@ impl WordForm for StyleGuideForm {
             }
             if self.source.styles.iter().all(|r| r.style_id.is_none()) {
                 Text::new(tl!("No styles in this guide match the document.")).show(ui);
-                self.warnings(ui, asks);
+                self.warnings(ui);
                 return;
             }
             Row::new().gap(Gap::Item).show(ui, |ui, _| {
@@ -561,13 +455,18 @@ impl WordForm for StyleGuideForm {
                 self.styles(ui, false);
                 Divider::horizontal().show(ui);
                 self.styles(ui, true);
-                self.warnings(ui, asks);
+                self.warnings(ui);
             });
             Divider::horizontal().show(ui);
             Text::new(self.selected_count()).role(TypeRole::BodyStrong).show(ui);
             if let Some(error) = &self.error {
                 Text::new(error.clone()).show(ui);
-            } else if !self.save && !self.selection.is_empty() && !self.guide.changes && self.guide.plan.selection.as_ref() == Some(&self.selection) {
+            } else if !self.save
+                && !self.missing()
+                && !self.selection.is_empty()
+                && !self.guide.changes
+                && self.guide.plan.selection.as_ref() == Some(&self.selection)
+            {
                 let note = if self.guide.instructions_changed {
                     tl!("Only the font instructions for this session will change.")
                 } else {
@@ -612,7 +511,7 @@ impl WordForm for StyleGuideForm {
             // The picker and Back leave the selection and disclosure state in the parent.
             let mut review = self.clone();
             review.refresh_note = None;
-            open_form(app, Some(dialog_id(self.key())), FontReview(review));
+            open_form(app, Some(dialog_id(self.key())), review::FontReview::new(review));
         } else if let Filed::Act(action) = filed {
             if action == 1
                 && let Err(error) = app.run("font.refresh", json!({}))

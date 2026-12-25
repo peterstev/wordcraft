@@ -143,6 +143,8 @@ pub(crate) enum AfterPick {
     /// Load or save a guide for the document that opened the chooser.
     #[cfg(not(target_arch = "wasm32"))]
     StyleGuide { document: u64, roles: Option<Vec<String>> },
+    #[cfg(not(target_arch = "wasm32"))]
+    GuideFont { document: u64, family: String },
 }
 
 /// What to do once Save As has written the document.
@@ -499,6 +501,8 @@ impl WordApp {
                 let Some(path) = picked else { return Ok(json!({"cancelled": true})) };
                 self.load_recipients(json!({"path": path}))
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            AfterPick::GuideFont { document, family } => crate::dialogs::style_guide::picked_font(self, document, &family, picked),
             #[cfg(not(target_arch = "wasm32"))]
             AfterPick::StyleGuide { document, roles } => {
                 let Some(path) = picked else { return Ok(json!({"cancelled": true})) };

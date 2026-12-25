@@ -1,6 +1,8 @@
 //! Preview and apply document theme settings and named styles in one edit.
 
 mod fonts;
+#[cfg(not(target_arch = "wasm32"))]
+pub use fonts::store as bundled_font_index;
 mod paragraph;
 pub use craft_style_guide::{Alignment, LineSpacing, Paragraph};
 pub use fonts::{GuideFontCheck, publisher_link};

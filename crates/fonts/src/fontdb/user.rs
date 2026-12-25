@@ -419,6 +419,17 @@ fn stored_name(name: &str, sfnt: &[u8]) -> String {
 }
 
 impl FontDb {
+    /// Inspect a chosen file without registering any face. Legacy names matter
+    /// for separately named weights such as a light heading face.
+    pub fn file_has_family(bytes: &[u8], family: &str) -> Result<bool, UserFontError> {
+        let data = decode_font_file(bytes)?;
+        Ok(enumerate_faces(&data, MAX_FACES_PER_FILE).iter().any(|f| {
+            f.family.eq_ignore_ascii_case(family)
+                || f.legacy.eq_ignore_ascii_case(family)
+                || f.full_name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(family))
+        }))
+    }
+
     /// Changes when user fonts are added or removed, installed fonts are rescanned, or
     /// system fallback is toggled. Font lists and layouts can refresh when it moves.
     pub fn generation(&self) -> u64 {

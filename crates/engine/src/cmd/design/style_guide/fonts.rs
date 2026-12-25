@@ -21,7 +21,7 @@ pub struct GuideFontCheck {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn store() -> Option<&'static craft_font_store::Index> {
+pub fn store() -> Option<&'static craft_font_store::Index> {
     static INDEX: std::sync::OnceLock<Option<craft_font_store::Index>> = std::sync::OnceLock::new();
     INDEX.get_or_init(|| craft_font_store::Index::bundled().ok()).as_ref()
 }
@@ -97,39 +97,6 @@ impl GuidePlan {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn publisher_actions_require_a_web_destination_without_credentials() {
-        let (domain, link) = publisher_link("https://example.invalid/fonts?id=1").unwrap();
-        assert_eq!(domain, "example.invalid");
-        assert!(link.ends_with("/fonts?id=1"));
-        for bad in [
-            "",
-            "plain text",
-            "file:///font",
-            "https:///font",
-            "http://example.invalid",
-            "https://trusted.invalid@other.invalid",
-            "https://a b.invalid",
-            "https://a.invalid\\path",
-            "https://a.invalid\n",
-        ] {
-            assert!(publisher_link(bad).is_none());
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn bundled_index_distinguishes_exact_faces_from_an_unknown_family() {
-        let index = store().unwrap();
-        assert!(index.find_face("EB Garamond", "Regular").is_ok());
-        assert!(index.find_face("Absent Summit", "Regular").is_err());
-    }
-}
-
 impl GuidePlan {
     // Called after resolving the selection. Never use a fallback as a
     // replacement unless the writer explicitly chose it.
@@ -160,5 +127,38 @@ impl GuidePlan {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publisher_actions_require_a_web_destination_without_credentials() {
+        let (domain, link) = publisher_link("https://example.invalid/fonts?id=1").unwrap();
+        assert_eq!(domain, "example.invalid");
+        assert!(link.ends_with("/fonts?id=1"));
+        for bad in [
+            "",
+            "plain text",
+            "file:///font",
+            "https:///font",
+            "http://example.invalid",
+            "https://trusted.invalid@other.invalid",
+            "https://a b.invalid",
+            "https://a.invalid\\path",
+            "https://a.invalid\n",
+        ] {
+            assert!(publisher_link(bad).is_none());
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn bundled_index_distinguishes_exact_faces_from_an_unknown_family() {
+        let index = store().unwrap();
+        assert!(index.find_face("EB Garamond", "Regular").is_ok());
+        assert!(index.find_face("Absent Summit", "Regular").is_err());
     }
 }

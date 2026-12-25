@@ -9214,6 +9214,7 @@ dependencies = [
  "cfb",
  "chrono",
  "craft",
+ "craft-font-store",
  "craft-fonts-build",
  "craft-html",
  "craft-testkit",
