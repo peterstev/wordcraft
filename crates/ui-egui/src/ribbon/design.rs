@@ -29,7 +29,7 @@ pub(super) fn design(row: &mut RibbonRow<'_>, app: &mut WordApp) {
         menu_button(
             ui,
             Button::new(crate::tl!("Style Guide"))
-                .icon(IconId::new("documentTemplate"))
+                .icon(crate::icons::spec("documentTemplate"))
                 .tooltip(crate::tl!("Style Guide"))
                 .arrangement(Arrangement::Stacked),
             crate::tl!("Style Guide"),
