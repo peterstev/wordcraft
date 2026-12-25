@@ -3988,6 +3988,7 @@ fn style_guide_rechecks_a_new_font_in_place_and_cancels_without_editing() {
     h.state_mut().run("font.add", json!({"data":temporary_font(FAMILY),"name":"GuideTest-Regular.ttf"})).unwrap();
     h.run_steps(3);
     assert!(h.query_by_label("Test Family 52 is available").is_some());
+    assert!(h.query_by_label("Fonts checked. Test Family 52 is still missing.").is_none());
     assert!(h.query_by_label("Guide notes · Request the family.").is_some());
     press(&mut h, "Back");
     assert_eq!(fields_of(h.state(), "styleGuide")["selection"], selected);

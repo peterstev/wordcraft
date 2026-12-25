@@ -361,10 +361,14 @@ impl WordForm for FontReview {
         self.can_advance()
     }
     fn prepare_mut(&mut self, app: &mut WordApp) {
-        if self.base.font_generation != FontDb::global().generation() {
+        // Another window can add an unrelated family during refresh. Keep
+        // the result visible until the font being reviewed actually changes.
+        let previous =
+            if self.notice.is_some() && self.base.font_generation != FontDb::global().generation() { self.current().cloned() } else { None };
+        self.base.prepare_mut(app);
+        if previous.as_ref().is_some_and(|old| self.current() != Some(old)) {
             self.notice = None;
         }
-        self.base.prepare_mut(app);
         self.poll_job(app);
     }
     fn check(&self, app: &WordApp) -> Result<(), Label> {
