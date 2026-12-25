@@ -579,3 +579,48 @@ fn guide_checks_only_requested_fonts_and_keeps_advice_with_its_theme() {
     assert_eq!(s.doc, before);
     assert!(!s.dirty);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn guide_export_keeps_only_applied_instructions_for_the_current_theme() {
+    let mut s = Session::new(Document::from_text("Document text"));
+    let before = s.doc.clone();
+    let path = std::env::temp_dir().join(format!("guide-instructions-{}.wss", std::process::id()));
+    let mut guide = print_guide();
+    guide["fontSources"] = json!({
+        "major":{"publisherUrl":"https://example.invalid/fonts", "installNotes":"Ask the designer."},
+        "minor":{"fallback":"Suggested body", "installNotes":"Use the licensed file."}
+    });
+    std::fs::write(&path, guide.to_string()).unwrap();
+    let mut plan = s.run("design.readStyleGuide", &json!({"path":path})).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    plan["selection"] = json!({"roles":[],"colors":true});
+    s.run("design.applyStyleGuide", &plan).unwrap();
+    assert!(s.run("design.previewStyleGuideExport", &json!({})).unwrap().get("fontSources").is_none());
+    s.run("edit.undo", &json!({})).unwrap();
+    plan["selection"] = json!({"roles":[],"fonts":true});
+    s.run("design.applyStyleGuide", &plan).unwrap();
+    assert_eq!(s.run("design.applyStyleGuide", &plan).unwrap()["changed"], false);
+    s.run("design.saveStyleGuide", &json!({"path":path,"roles":["title"]})).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(saved["fontSources"], guide["fontSources"]);
+    assert_eq!(saved["styles"].as_object().unwrap().len(), 1);
+    let docx = io::save_bytes("working.docx", &s.doc).unwrap();
+    let mut reopened = Session::new(io::open_bytes("working.docx", &docx).unwrap());
+    assert!(reopened.run("design.previewStyleGuideExport", &json!({})).unwrap().get("fontSources").is_none());
+    let update = reopened.run("design.applyStyleGuide", &plan).unwrap();
+    assert_eq!(update["changed"], false);
+    assert_eq!(update["instructionsChanged"], true);
+    assert_eq!(reopened.undo_depth(), 0);
+    assert!(!reopened.dirty);
+    assert_eq!(reopened.run("design.previewStyleGuideExport", &json!({})).unwrap()["fontSources"], guide["fontSources"]);
+    s.run("design.themeFonts", &json!({"heading":"New Heading", "body":guide["theme"]["fonts"]["minor"]})).unwrap();
+    let sources = s.run("design.previewStyleGuideExport", &json!({})).unwrap()["fontSources"].clone();
+    assert!(sources.get("major").is_none());
+    assert_eq!(sources["minor"], guide["fontSources"]["minor"]);
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.run("design.previewStyleGuideExport", &json!({})).unwrap()["fontSources"], guide["fontSources"]);
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc, before);
+}

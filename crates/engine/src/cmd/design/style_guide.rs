@@ -3,7 +3,8 @@
 mod fonts;
 mod paragraph;
 pub use craft_style_guide::{Alignment, LineSpacing, Paragraph};
-pub use fonts::{GuideFontCheck, GuideFontSource, publisher_link};
+pub use fonts::{GuideFontCheck, publisher_link};
+pub use wordcraft_doc::GuideFontSource;
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -64,6 +65,8 @@ pub struct GuidePreview {
     pub font_checks: Vec<GuideFontCheck>,
     pub substitutions: Vec<(String, String)>,
     pub changes: bool,
+    #[serde(default)]
+    pub instructions_changed: bool,
     #[serde(default)]
     pub affected: Vec<String>,
 }
@@ -243,6 +246,19 @@ impl GuidePlan {
         Ok(())
     }
 
+    fn font_source(&self, role: FontRole) -> Option<Arc<wordcraft_doc::AppliedFontSource>> {
+        let family = match role {
+            FontRole::Major => &self.heading_font,
+            FontRole::Minor => &self.body_font,
+        };
+        let advice = self.font_sources.get(&role)?.clone();
+        Some(Arc::new(wordcraft_doc::AppliedFontSource { family: family.clone(), advice }))
+    }
+
+    fn instructions_changed(&self, s: &Session) -> bool {
+        self.fonts() && (s.doc.major_font_source != self.font_source(FontRole::Major) || s.doc.minor_font_source != self.font_source(FontRole::Minor))
+    }
+
     fn theme_changed(&self, s: &Session) -> bool {
         let settings = &s.doc.settings;
         (self.palette() && self.fonts() && settings.theme_name != self.name)
@@ -335,6 +351,12 @@ pub(super) fn apply_guide(s: &mut Session, params: &Value) -> CmdResult {
         return Err(CmdError::Params("no guide styles match this document".into()));
     }
     let changed = !edits.is_empty() || plan.theme_changed(s);
+    // Instruction-only updates are session information, not a document edit.
+    let instructions_changed = plan.instructions_changed(s);
+    if instructions_changed {
+        s.doc.major_font_source = plan.font_source(FontRole::Major);
+        s.doc.minor_font_source = plan.font_source(FontRole::Minor);
+    }
     if changed {
         let sheet = Arc::make_mut(&mut s.doc.styles);
         for style in edits {
@@ -355,7 +377,7 @@ pub(super) fn apply_guide(s: &mut Session, params: &Value) -> CmdResult {
         }
         touch_all(s);
     }
-    Ok(json!({ "changed": changed }))
+    Ok(json!({ "changed": changed, "instructionsChanged":instructions_changed }))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -521,7 +543,8 @@ impl GuidePlan {
             })
             .collect();
         let sizes = plan_sizes(s, &json!({"styles": sizes}))?;
-        Ok(GuidePreview { accents: plan.colors[4..10].to_vec(), plan, sizes, changes, font_checks, substitutions, affected })
+        let instructions_changed = plan.styles.iter().any(|row| row.style_id.is_some()) && plan.instructions_changed(s);
+        Ok(GuidePreview { instructions_changed, accents: plan.colors[4..10].to_vec(), plan, sizes, changes, font_checks, substitutions, affected })
     }
 }
 

@@ -127,7 +127,11 @@ impl StyleGuideForm {
     fn enabled(&self) -> bool {
         self.error.is_none()
             && self.guide.plan.selection.as_ref() == Some(&self.selection)
-            && if self.save { !self.selection.roles.is_empty() } else { !self.selection.is_empty() && self.guide.changes }
+            && if self.save {
+                !self.selection.roles.is_empty()
+            } else {
+                !self.selection.is_empty() && (self.guide.changes || self.guide.instructions_changed)
+            }
     }
 
     fn theme(&mut self, ui: &mut Ui) {
@@ -344,6 +348,25 @@ impl StyleGuideForm {
                 .show(ui);
         }
         if self.save {
+            if !self.source.font_sources.is_empty() {
+                Divider::horizontal().show(ui);
+                Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                    disclosure(ui, &mut self.expanded, "fontSources", tl!("Font instructions"));
+                    Text::new(tl!("Font instructions included")).show(ui);
+                });
+                if self.expanded.contains("fontSources") {
+                    for (role, source) in &self.source.font_sources {
+                        let family = match role {
+                            FontRole::Major => &self.source.heading_font,
+                            FontRole::Minor => &self.source.body_font,
+                        };
+                        Text::new(family.clone()).role(TypeRole::BodyStrong).show(ui);
+                        for field in [&source.publisher_url, &source.install_notes, &source.fallback].into_iter().flatten() {
+                            Text::new(field.clone()).show(ui);
+                        }
+                    }
+                }
+            }
             return;
         }
         self.fonts(ui, asks);
@@ -416,7 +439,12 @@ impl WordForm for StyleGuideForm {
             if let Some(error) = &self.error {
                 Text::new(error.clone()).show(ui);
             } else if !self.save && !self.selection.is_empty() && !self.guide.changes && self.guide.plan.selection.as_ref() == Some(&self.selection) {
-                Text::new(tl!("The selected settings are already applied.")).show(ui);
+                let note = if self.guide.instructions_changed {
+                    tl!("Only the font instructions for this session will change.")
+                } else {
+                    tl!("The selected settings are already applied.")
+                };
+                Text::new(note).show(ui);
             }
         });
         if self.guide.plan.selection.as_ref() != Some(&self.selection) {

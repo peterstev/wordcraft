@@ -18,17 +18,6 @@ pub struct GuideFontCheck {
     pub roles: Vec<String>,
 }
 
-#[derive(Clone, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct GuideFontSource {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub publisher_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub install_notes: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fallback: Option<String>,
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 fn store() -> Option<&'static craft_font_store::Index> {
     static INDEX: std::sync::OnceLock<Option<craft_font_store::Index>> = std::sync::OnceLock::new();

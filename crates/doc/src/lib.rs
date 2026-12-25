@@ -91,8 +91,8 @@ pub use missing::{MAX_MISSING_PICTURES, MissingPicture, MissingPictureReason, Mi
 pub use parts::{MAX_LINKED_BOXES, MAX_TEXT_BOX_INSET, NoteSeparators, Part, PartKind, PermRange, TEXT_BOX_INSET, TextBody, free_id};
 pub use position::{Path, Pos, StoryRef};
 pub use settings::{
-    COMPAT_MODE_CURRENT, CoreProps, CustomProp, DEFAULT_GRID, DEFAULT_HYPHENATION_ZONE, LEGACY_COMPAT_MODE, OdfLayout, PagePicture, Settings, Source,
-    THEME_COLORS, Watermark, Zoom, ZoomFit,
+    AppliedFontSource, COMPAT_MODE_CURRENT, CoreProps, CustomProp, DEFAULT_GRID, DEFAULT_HYPHENATION_ZONE, GuideFontSource, LEGACY_COMPAT_MODE,
+    OdfLayout, PagePicture, Settings, Source, THEME_COLORS, Watermark, Zoom, ZoomFit,
 };
 pub(crate) use text_walk::walk_between;
 pub use text_walk::{PARA_WALK_DEPTH, count_chars, count_chars_no_spaces, count_words};
@@ -134,6 +134,12 @@ pub struct Document {
     /// The document's own building blocks (its glossary document), in file order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub glossary: Vec<BuildingBlock>,
+    /// Kept with this open document and its undo snapshots. Only an explicit
+    /// style guide export should write publisher links or private notes.
+    #[serde(skip)]
+    pub major_font_source: Option<Arc<AppliedFontSource>>,
+    #[serde(skip)]
+    pub minor_font_source: Option<Arc<AppliedFontSource>>,
     /// Lookup cache for [`Document::add_media`]; not part of the document (never saved, ignored
     /// by `==`).
     #[serde(skip)]

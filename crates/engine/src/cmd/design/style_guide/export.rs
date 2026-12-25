@@ -93,7 +93,17 @@ fn snapshot(s: &Session, name: &str, roles: Option<&[String]>, omitted: &mut Vec
     if styles == json!({}) {
         return Err(CmdError::Failed("No supported named styles to save.".into()));
     }
-    Ok(json!({"schemaVersion":1, "name":name, "theme":{"fonts":{"major":major,"minor":minor},"colors":colors}, "styles":styles}))
+    let mut guide = json!({"schemaVersion":1, "name":name, "theme":{"fonts":{"major":major,"minor":minor},"colors":colors}, "styles":styles});
+    // A subset still exports the complete reference theme. Never infer
+    // instructions from a displayed substitute or a link suggested by the app.
+    for (role, family, source) in [("major", major, &s.doc.major_font_source), ("minor", minor, &s.doc.minor_font_source)] {
+        if let Some(source) = source
+            && source.family == *family
+        {
+            guide["fontSources"][role] = json!(source.advice);
+        }
+    }
+    Ok(guide)
 }
 
 fn check(bytes: &[u8]) -> Result<craft_style_guide::Guide, CmdError> {

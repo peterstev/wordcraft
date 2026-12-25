@@ -68,6 +68,25 @@ pub struct CoreProps {
     pub revision: u32,
 }
 
+/// Optional author guidance for a theme font in an applied style guide.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GuideFontSource {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publisher_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install_notes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<String>,
+}
+
+/// The family binding prevents a changed theme exporting another font's instructions.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppliedFontSource {
+    pub family: String,
+    pub advice: GuideFontSource,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
