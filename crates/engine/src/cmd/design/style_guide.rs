@@ -1,5 +1,8 @@
 //! Preview and apply document theme settings and named styles in one edit.
 
+mod paragraph;
+pub use craft_style_guide::{Alignment, LineSpacing, Paragraph};
+
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -57,6 +60,42 @@ pub struct GuidePreview {
     pub sizes: Vec<PlannedSize>,
     pub substitutions: Vec<(String, String)>,
     pub changes: bool,
+    #[serde(default)]
+    pub affected: Vec<String>,
+}
+
+/// An omitted selection preserves whole-guide behavior. An explicit selection
+/// opts into each part of the theme independently.
+#[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuideSelection {
+    pub roles: Vec<String>,
+    #[serde(default)]
+    pub colors: bool,
+    #[serde(default)]
+    pub fonts: bool,
+}
+
+impl GuideSelection {
+    pub fn is_empty(&self) -> bool {
+        self.roles.is_empty() && !self.colors && !self.fonts
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FontRole {
+    Major,
+    Minor,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurrentStyle {
+    pub font: String,
+    pub bold: bool,
+    pub color: Option<Rgb>,
+    pub size_pt: f32,
 }
 
 /// Resolved once at preview time. Applying the preview never reopens the guide.
@@ -68,6 +107,8 @@ pub struct GuidePlan {
     pub body_font: String,
     pub colors: [Rgb; 12],
     pub styles: Vec<GuideStyle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<GuideSelection>,
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
@@ -78,6 +119,13 @@ pub struct GuideStyle {
     #[serde(default)]
     pub create: bool,
     pub font: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme_font: Option<FontRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<CurrentStyle>,
+    // A guide transform that DOCX cannot represent as a live link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_color: Option<Rgb>,
     pub bold: Option<bool>,
     pub color: Option<Rgb>,
     /// The document reference behind the swatch, when DOCX can express the guide color.
@@ -85,6 +133,11 @@ pub struct GuideStyle {
     pub theme_color: Option<ThemeRef>,
     #[serde(default)]
     pub automatic_color: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paragraph: Option<Paragraph>,
+    /// Resolved paragraph values at preview time. Absent spacing means automatic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_paragraph: Option<Paragraph>,
     pub size_pt: Option<f32>,
 }
 
@@ -126,13 +179,68 @@ fn guide_target(s: &Session, role: &str) -> (Option<&'static str>, bool) {
     (id, false)
 }
 
+impl GuideStyle {
+    pub fn character(&self) -> bool {
+        ROLES.iter().any(|&(name, _, kind)| name == self.role && kind == StyleKind::Character)
+    }
+}
+
 impl GuidePlan {
+    pub fn all(&self) -> GuideSelection {
+        GuideSelection { roles: self.styles.iter().filter(|r| r.style_id.is_some()).map(|r| r.role.clone()).collect(), colors: true, fonts: true }
+    }
+
+    fn palette(&self) -> bool {
+        self.selection.as_ref().is_none_or(|c| c.colors)
+    }
+    fn fonts(&self) -> bool {
+        self.selection.as_ref().is_none_or(|c| c.fonts)
+    }
+    fn includes(&self, row: &GuideStyle) -> bool {
+        self.selection.as_ref().is_none_or(|c| c.roles.contains(&row.role))
+    }
+
+    // Preview and Apply share the same resolution. Keep explicit faces and
+    // literal RGB values. Only references follow the chosen theme component.
+    fn resolve_selection(&mut self, s: &Session) -> Result<(), CmdError> {
+        let Some(choice) = &self.selection else { return Ok(()) };
+        let mut seen = HashSet::new();
+        for role in &choice.roles {
+            if !seen.insert(role) || !self.styles.iter().any(|r| r.role == *role && r.style_id.is_some()) {
+                return Err(CmdError::Params(format!("duplicate or unavailable style {role:?}")));
+            }
+        }
+        let settings = &s.doc.settings;
+        if !choice.colors {
+            self.colors = settings.theme_colors.as_slice().try_into().map_err(|_| CmdError::Params("incomplete document palette".into()))?;
+            for row in &mut self.styles {
+                if let Some(link) = row.theme_color {
+                    row.color = link.resolve(&self.colors, settings.theme_color_map.as_ref());
+                } else if row.document_color.is_some() {
+                    row.color = row.document_color;
+                }
+            }
+        }
+        if !choice.fonts {
+            self.heading_font.clone_from(&settings.major_font);
+            self.body_font.clone_from(&settings.minor_font);
+            for row in &mut self.styles {
+                if let Some(role) = row.theme_font {
+                    row.font = Some(match role {
+                        FontRole::Major => self.heading_font.clone(),
+                        FontRole::Minor => self.body_font.clone(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn theme_changed(&self, s: &Session) -> bool {
         let settings = &s.doc.settings;
-        settings.theme_name != self.name
-            || settings.major_font != self.heading_font
-            || settings.minor_font != self.body_font
-            || settings.theme_colors != self.colors
+        (self.palette() && self.fonts() && settings.theme_name != self.name)
+            || (self.fonts() && (settings.major_font != self.heading_font || settings.minor_font != self.body_font))
+            || (self.palette() && settings.theme_colors != self.colors)
     }
 
     // Check all targets and prepare patches before changing either the theme or the sheet.
@@ -147,9 +255,13 @@ impl GuidePlan {
             if !roles.insert(key) {
                 return Err(CmdError::Params(format!("duplicate guide role {key:?} (body is an alias for normal)")));
             }
+            if !self.includes(row) {
+                continue;
+            }
             if row.role.trim().is_empty() || (row.style_id.as_deref(), row.create) != guide_target(s, &row.role) {
                 return Err(CmdError::Params(format!("invalid or stale style mapping for {:?}", row.role)));
             }
+            row.check_paragraph(s)?;
             let Some(id) = &row.style_id else { continue };
             let mut style = if row.create {
                 Style {
@@ -164,6 +276,9 @@ impl GuidePlan {
             } else {
                 s.doc.styles.get(id).cloned().ok_or_else(|| CmdError::Params(format!("missing style {id:?}")))?
             };
+            if let Some(p) = row.paragraph {
+                paragraph::apply(&mut style.para, p);
+            }
             let chr = &mut style.chr;
             if let Some(font) = &row.font {
                 if font.trim().is_empty() {
@@ -203,7 +318,11 @@ impl GuidePlan {
 }
 
 pub(super) fn apply_guide(s: &mut Session, params: &Value) -> CmdResult {
-    let plan: GuidePlan = serde_json::from_value(params.clone()).map_err(|e| CmdError::Params(e.to_string()))?;
+    let mut plan: GuidePlan = serde_json::from_value(params.clone()).map_err(|e| CmdError::Params(e.to_string()))?;
+    if plan.selection.as_ref().is_some_and(GuideSelection::is_empty) {
+        return Err(CmdError::Params("select at least one style or theme component".into()));
+    }
+    plan.resolve_selection(s)?;
     let edits = plan.edits(s)?;
     if !plan.styles.iter().any(|row| row.style_id.is_some()) {
         return Err(CmdError::Params("no guide styles match this document".into()));
@@ -215,12 +334,18 @@ pub(super) fn apply_guide(s: &mut Session, params: &Value) -> CmdResult {
             sheet.upsert(style);
         }
         let settings = &mut s.doc.settings;
-        settings.theme_name = plan.name;
-        settings.major_font = plan.heading_font;
-        settings.minor_font = plan.body_font;
-        settings.theme_colors = plan.colors.to_vec();
-        // Existing themed text and styles outside this guide follow the new palette too.
-        s.doc.refresh_theme_colors();
+        let (palette, fonts) = (plan.palette(), plan.fonts());
+        if palette && fonts {
+            settings.theme_name = plan.name;
+        }
+        if fonts {
+            settings.major_font = plan.heading_font;
+            settings.minor_font = plan.body_font;
+        }
+        if palette && settings.theme_colors != plan.colors {
+            settings.theme_colors = plan.colors.to_vec();
+            s.doc.refresh_theme_colors();
+        }
         touch_all(s);
     }
     Ok(json!({ "changed": changed }))
@@ -229,7 +354,7 @@ pub(super) fn apply_guide(s: &mut Session, params: &Value) -> CmdResult {
 #[cfg(not(target_arch = "wasm32"))]
 mod export;
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) use export::save_guide;
+pub(super) use export::{preview_export, save_guide};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn read_guide(s: &mut Session, params: &Value) -> CmdResult {
@@ -255,17 +380,33 @@ pub(super) fn read_guide(s: &mut Session, params: &Value) -> CmdResult {
     })
     .map_err(|error| CmdError::Failed(error.to_string()))?;
 
+    let selection = params.get("selection").map(|v| serde_json::from_value(v.clone())).transpose().map_err(|e| CmdError::Params(e.to_string()))?;
+    let preview = from_guide(s, guide)?.preview(s, selection)?;
+    Ok(json!(preview))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn from_guide(s: &Session, guide: craft_style_guide::Guide) -> Result<GuidePlan, CmdError> {
+    let mut document_scheme = guide.theme.colors.clone();
+    for (dest, rgb) in document_scheme.colors.iter_mut().zip(&s.doc.settings.theme_colors) {
+        *dest = craft_drawingml::color::Rgba::rgb(rgb.0, rgb.1, rgb.2);
+    }
     let heading_font = guide.theme.fonts.major.latin;
     let body_font = guide.theme.fonts.minor.latin;
     let colors = guide.theme.colors.colors.map(|c| Rgb(c.r, c.g, c.b));
     let mut styles = Vec::new();
     for (role, style) in guide.styles {
         if style.page.is_none()
+            && style.paragraph.is_none()
             && (style.slide.is_some() || (style.font.is_none() && style.color.is_none() && style.bold.is_none() && !style.automatic_color))
         {
             continue;
         }
         let size_pt = style.page.map(|page| page_size(&role, page.size_pt as f32)).transpose()?;
+        let theme_font = style.font.as_ref().filter(|f| f.face_name.is_none()).map(|f| match f.theme_role {
+            craft_style_guide::ThemeFont::Major => FontRole::Major,
+            craft_style_guide::ThemeFont::Minor => FontRole::Minor,
+        });
         let font = style.font.as_ref().map(|font| {
             let family = match font.theme_role {
                 craft_style_guide::ThemeFont::Major => &heading_font,
@@ -278,39 +419,99 @@ pub(super) fn read_guide(s: &mut Session, params: &Value) -> CmdResult {
         let theme_color = style.color.as_ref().and_then(|color| guide_theme_color(color, map));
         // Use the same byte precision as DOCX for both the swatch and the applied color.
         let color = theme_color.and_then(|theme| theme.resolve(&colors, map)).or_else(|| {
-            let c = style.color?.resolve(&guide.theme.colors, None);
+            let c = style.color.as_ref()?.resolve(&guide.theme.colors, None);
             Some(Rgb(c.r, c.g, c.b))
         });
+        let document_color = style
+            .color
+            .as_ref()
+            .filter(|reference| theme_color.is_none() && matches!(reference.base, craft_drawingml::style::ColorBase::Scheme { .. }))
+            .map(|reference| {
+                let c = reference.resolve(&document_scheme, None);
+                Rgb(c.r, c.g, c.b)
+            });
         let (target, create) = guide_target(s, &role);
         let style_id = target.map(str::to_owned);
-        styles.push(GuideStyle { role, style_id, create, font, bold, color, theme_color, automatic_color: style.automatic_color, size_pt });
+        let paragraph = style.paragraph.map(paragraph::normalize);
+        let current_paragraph = paragraph.and_then(|_| target.map(|id| paragraph::current(s, id)));
+        let current = target.filter(|_| !create).map(|id| {
+            let chr = s.doc.styles.resolve_char(Some(id), &CharProps::default());
+            let color = match chr.color {
+                wordcraft_doc::TextColor::Rgb(rgb) => Some(rgb),
+                _ => None,
+            };
+            CurrentStyle { font: chr.font, bold: chr.bold, color, size_pt: chr.size }
+        });
+        styles.push(GuideStyle {
+            current,
+            theme_font,
+            document_color,
+            paragraph,
+            current_paragraph,
+            role,
+            style_id,
+            create,
+            font,
+            bold,
+            color,
+            theme_color,
+            automatic_color: style.automatic_color,
+            size_pt,
+        });
     }
     styles.sort_by_key(|row| ROLES.iter().position(|(name, _, _)| *name == row.role).unwrap_or(ROLES.len()));
-    let plan = GuidePlan { name: guide.name, heading_font, body_font, colors, styles };
-    // Validate even when the palette changes or every style is unmapped.
-    let edits = plan.edits(s)?;
-    let changes = plan.styles.iter().any(|row| row.style_id.is_some()) && (plan.theme_changed(s) || !edits.is_empty());
-    let mut substitutions = Vec::new();
-    let mut checked = HashSet::new();
-    for font in plan.styles.iter().filter(|row| row.style_id.is_some()).filter_map(|row| row.font.as_ref()) {
-        if checked.insert(font)
-            && let Some(actual) = crate::cmd::font::shown_as(&s.doc, font)
-        {
-            substitutions.push((font.clone(), actual));
+    Ok(GuidePlan { name: guide.name, heading_font, body_font, colors, styles, selection: None })
+}
+
+impl GuidePlan {
+    /// Recompute from the original preview, without reopening the source file.
+    pub fn preview(&self, s: &Session, selection: Option<GuideSelection>) -> Result<GuidePreview, CmdError> {
+        let mut plan = self.clone();
+        plan.selection = selection;
+        plan.resolve_selection(s)?;
+        // Validate even when the palette changes or every style is unmapped.
+        let edits = plan.edits(s)?;
+        let changes = plan.styles.iter().any(|row| row.style_id.is_some()) && (plan.theme_changed(s) || !edits.is_empty());
+        let normal = edits.iter().any(|style| style.id == "Normal");
+        let palette = plan.palette() && s.doc.settings.theme_colors != plan.colors;
+        let mut affected = Vec::new();
+        if normal || palette {
+            let sheet = &s.doc.styles;
+            for style in &sheet.styles {
+                if plan.styles.iter().any(|r| plan.includes(r) && r.style_id.as_ref() == Some(&style.id)) {
+                    continue;
+                }
+                if sheet
+                    .chain(&style.id)
+                    .iter()
+                    .any(|base| (normal && base.id == "Normal") || (palette && base.chr.color_sources.as_ref().is_some_and(|c| c.color.is_some())))
+                {
+                    affected.push(style.name.clone());
+                }
+            }
         }
+        let mut substitutions = Vec::new();
+        let mut checked = HashSet::new();
+        for font in plan.styles.iter().filter(|row| plan.includes(row) && row.style_id.is_some()).filter_map(|row| row.font.as_ref()) {
+            if checked.insert(font)
+                && let Some(actual) = crate::cmd::font::shown_as(&s.doc, font)
+            {
+                substitutions.push((font.clone(), actual));
+            }
+        }
+        // Keep the size-only preview for existing callers of design.readStyleGuide.
+        let sizes: Vec<_> = plan
+            .styles
+            .iter()
+            .filter_map(|row| {
+                let size = row.size_pt?;
+                let style_id = row.style_id.as_ref().filter(|id| s.doc.styles.get(id).is_some_and(|style| style.kind == StyleKind::Paragraph));
+                Some(json!({"role": row.role, "styleId": style_id, "sizePt": size}))
+            })
+            .collect();
+        let sizes = plan_sizes(s, &json!({"styles": sizes}))?;
+        Ok(GuidePreview { accents: plan.colors[4..10].to_vec(), plan, sizes, changes, substitutions, affected })
     }
-    // Keep the size-only preview for existing callers of design.readStyleGuide.
-    let sizes: Vec<_> = plan
-        .styles
-        .iter()
-        .filter_map(|row| {
-            let size = row.size_pt?;
-            let style_id = row.style_id.as_ref().filter(|id| s.doc.styles.get(id).is_some_and(|style| style.kind == StyleKind::Paragraph));
-            Some(json!({"role": row.role, "styleId": style_id, "sizePt": size}))
-        })
-        .collect();
-    let sizes = plan_sizes(s, &json!({"styles": sizes}))?;
-    Ok(json!(GuidePreview { plan, sizes, changes, accents: colors[4..10].to_vec(), substitutions }))
 }
 
 /// A guide names a physical color. Find the document name for it without changing

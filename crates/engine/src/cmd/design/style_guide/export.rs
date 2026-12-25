@@ -27,7 +27,7 @@ fn linked_color(chr: &CharProps, settings: &Settings) -> Option<Value> {
     Some(color)
 }
 
-fn snapshot(s: &Session, name: &str) -> Result<Value, CmdError> {
+fn snapshot(s: &Session, name: &str, roles: Option<&[String]>, omitted: &mut Vec<String>) -> Result<Value, CmdError> {
     let settings = &s.doc.settings;
     let sheet = &s.doc.styles;
     let major = &settings.major_font;
@@ -38,11 +38,17 @@ fn snapshot(s: &Session, name: &str) -> Result<Value, CmdError> {
     }
     let mut styles = json!({});
     for &(role, id, kind) in ROLES {
-        if target_id(s, role).is_none() {
+        if roles.is_some_and(|r| !r.iter().any(|key| key == role)) || target_id(s, role).is_none() {
             continue;
         }
         let mut row = json!({});
         let chr = if kind == StyleKind::Paragraph {
+            if let Some(style) = sheet.get(id) {
+                let paragraph = super::paragraph::snapshot(&style.para, role, omitted);
+                if paragraph != Default::default() {
+                    row["paragraph"] = json!(paragraph);
+                }
+            }
             let resolved = sheet.resolve_char(Some(id), &CharProps::default());
             row["page"] = json!({"sizePt":page_size(role, resolved.size)?});
             sheet.para_style_props(id).1
@@ -79,10 +85,28 @@ fn snapshot(s: &Session, name: &str) -> Result<Value, CmdError> {
             styles[role] = row;
         }
     }
+    if let Some(keys) = roles
+        && (keys.is_empty() || keys.len() != styles.as_object().map_or(0, |m| m.len()))
+    {
+        return Err(CmdError::Params("select one or more distinct, available style roles".into()));
+    }
     if styles == json!({}) {
         return Err(CmdError::Failed("No supported named styles to save.".into()));
     }
     Ok(json!({"schemaVersion":1, "name":name, "theme":{"fonts":{"major":major,"minor":minor},"colors":colors}, "styles":styles}))
+}
+
+fn check(bytes: &[u8]) -> Result<craft_style_guide::Guide, CmdError> {
+    // Enforce the same size, palette and role constraints as Load before replacing a file.
+    craft_style_guide::load(bytes, |_| -> std::io::Result<std::io::Empty> { Err(std::io::Error::other("a saved guide must be self-contained")) })
+        .map_err(|e| CmdError::Failed(e.to_string()))
+}
+
+pub(in crate::cmd::design) fn preview_export(s: &mut Session, _: &Value) -> CmdResult {
+    let value = snapshot(s, "Document", None, &mut Vec::new())?;
+    let bytes = serde_json::to_vec(&value).map_err(|e| CmdError::Failed(e.to_string()))?;
+    let preview = super::from_guide(s, check(&bytes)?)?.preview(s, None)?;
+    Ok(json!(preview))
 }
 
 pub(in crate::cmd::design) fn save_guide(s: &mut Session, params: &Value) -> CmdResult {
@@ -92,13 +116,15 @@ pub(in crate::cmd::design) fn save_guide(s: &mut Session, params: &Value) -> Cmd
         return Err(CmdError::Params("choose a .wss file for the style guide".into()));
     }
     let name = file.file_stem().and_then(|s| s.to_str()).unwrap_or_default().trim();
-    let guide = snapshot(s, name)?;
+    let mut omitted = Vec::new();
+    if params.get("selection").is_some() {
+        return Err(CmdError::Params("specify roles for export. The theme is required.".into()));
+    }
+    let roles =
+        params.get("roles").map(|v| serde_json::from_value::<Vec<String>>(v.clone())).transpose().map_err(|e| CmdError::Params(e.to_string()))?;
+    let guide = snapshot(s, name, roles.as_deref(), &mut omitted)?;
     let bytes = serde_json::to_vec_pretty(&guide).map_err(|e| CmdError::Failed(e.to_string()))?;
-    // Enforce the same size, palette and role constraints as Load before replacing a file.
-    let checked = craft_style_guide::load(bytes.as_slice(), |_| -> std::io::Result<std::io::Empty> {
-        Err(std::io::Error::other("a saved guide must be self-contained"))
-    })
-    .map_err(|e| CmdError::Failed(e.to_string()))?;
+    let checked = check(&bytes)?;
     crate::io::write_file(path, &bytes).map_err(CmdError::Failed)?;
-    Ok(json!({"path":path, "name":name, "styles":checked.styles.len()}))
+    Ok(json!({"path":path, "name":name, "styles":checked.styles.len(),"omittedParagraphProperties":omitted}))
 }

@@ -1704,28 +1704,49 @@ fn style_guide_save_uses_a_separate_picker_and_stays_with_the_requesting_documen
     let path = name.with_extension("wss");
     let (mut a, files) = async_app();
     typed(&mut a);
-    let save = |a: &mut WordApp| {
-        a.run("ui.dialog", json!({"name":"saveStyleGuide"})).unwrap();
+    use crate::dialogs::host::testing::{confirm, harness};
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(a);
+    let save = |h: &mut egui_kittest::Harness<'static, WordApp>, only_normal: bool| {
+        h.state_mut().run("ui.dialog", json!({"name":"saveStyleGuide"})).unwrap();
+        h.run_steps(3);
+        let id = h.state().dialog_host.open_dialogs().into_iter().find(|d| d.key.as_deref() == Some("saveStyleGuide")).unwrap().id;
+        if only_normal {
+            for (role, label) in [
+                (egui::accesskit::Role::Button, "Clear"),
+                (egui::accesskit::Role::Button, "Paragraph styles details"),
+                (egui::accesskit::Role::CheckBox, "Normal"),
+            ] {
+                h.get_by_role_and_label(role, label).click();
+                h.run_steps(3);
+            }
+        }
+        confirm(h, id);
     };
-    save(&mut a);
+    save(&mut h, false);
     assert_eq!(request(&files, 0).kind, PickKind::Save);
     assert!(request(&files, 0).file_name.unwrap().ends_with(".wss"));
     answer(&files, None);
-    a.poll_file_dialog().unwrap().unwrap();
+    h.state_mut().poll_file_dialog().unwrap().unwrap();
     assert!(!path.exists());
-    save(&mut a);
+    save(&mut h, true);
     answer(&files, Some(&name.to_string_lossy()));
-    a.poll_file_dialog().unwrap().unwrap();
-    assert!(a.session.dirty && a.session.path.is_none());
+    h.state_mut().poll_file_dialog().unwrap().unwrap();
+    assert!(h.state().session.dirty && h.state().session.path.is_none());
     let original = std::fs::read(&path).unwrap();
     assert!(!String::from_utf8_lossy(&original).contains(UNSAVED));
-    save(&mut a);
+    let saved: Value = serde_json::from_slice(&original).unwrap();
+    let styles = saved["styles"].as_object().unwrap();
+    assert_eq!(styles.len(), 1);
+    assert!(styles.contains_key("normal"));
+    assert!(saved["theme"]["colors"].is_object());
+    save(&mut h, false);
     answer(&files, Some(&name.to_string_lossy()));
-    assert!(a.poll_file_dialog().unwrap().is_err(), "appending the extension did not confirm replacement");
-    save(&mut a);
-    a.execute("file.closeDocument", json!({"force": true})).unwrap();
+    assert!(h.state_mut().poll_file_dialog().unwrap().is_err(), "appending the extension did not confirm replacement");
+    save(&mut h, false);
+    h.state_mut().execute("file.closeDocument", json!({"force": true})).unwrap();
     answer(&files, Some(&path.to_string_lossy()));
-    assert!(a.poll_file_dialog().unwrap().is_err());
+    assert!(h.state_mut().poll_file_dialog().unwrap().is_err());
     assert_eq!(std::fs::read(path).unwrap(), original);
     std::fs::remove_dir_all(dir).unwrap();
 }

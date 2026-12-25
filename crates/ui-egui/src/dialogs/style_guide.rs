@@ -1,10 +1,15 @@
-//! Preview a guide and apply its theme and named styles in one edit.
+//! Select theme components and named styles before loading or saving a guide.
 
-use craft::behavior::ColumnWidth;
-use craft::ui::contract::{Gap, Pad, Props as _, Show as _, ShowContainer as _};
+use std::collections::BTreeSet;
+
+use craft::behavior::Mixed;
+use craft::ui::buttons::Button;
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Gap, LeastWidth, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::controls::disclosure::Disclosure;
 use craft::ui::dialog::DialogId;
 use craft::ui::display::{Divider, Icon, Text};
-use craft::ui::layout_components::{Grid, Row, Stack};
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::form_dialogs::FormCx;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Label;
@@ -12,7 +17,9 @@ use craft::ui::style::TypeRole;
 use egui::Ui;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use wordcraft_engine::cmd::design::style_guide::{GUIDE_EXTENSIONS, GuidePreview};
+use wordcraft_engine::cmd::design::style_guide::{
+    Alignment, GUIDE_EXTENSIONS, GuidePlan, GuidePreview, GuideSelection, GuideStyle, LineSpacing, Paragraph,
+};
 
 use super::host::{Asks, Filed, WordForm, open_form};
 use crate::WordApp;
@@ -22,137 +29,430 @@ pub(crate) fn open(app: &mut WordApp, name: &str, params: &Value, parent: Option
     if !app.has_document() {
         return None;
     }
-    let save = name == "saveStyleGuide";
-    let mut request = if save {
+    let result = if name == "saveStyleGuide" {
+        app.run("design.previewStyleGuideExport", json!({})).and_then(|value| show_guide(app, parent, value, true))
+    } else if let Some(path) = params.get("path").and_then(Value::as_str) {
+        preview_path(app, path, parent)
+    } else {
+        pick(app, None);
+        return None;
+    };
+    match result {
+        Ok(id) => Some(id),
+        Err(error) => {
+            app.status(error.clone());
+            crate::announce::say(app, error);
+            None
+        }
+    }
+}
+
+fn pick(app: &mut WordApp, roles: Option<Vec<String>>) {
+    let mut request = if roles.is_some() {
         craft::host::PickRequest::save("styleGuide")
             .title(tl!("Save Style Guide"))
             .file_name(format!("{}.wss", app.title_stem()))
             .suggested_extension("wss")
             .filter(tl!("Style guides"), &["wss"])
     } else {
-        if let Some(path) = params.get("path").and_then(Value::as_str) {
-            return preview_path(app, path, parent).ok();
-        }
         craft::host::PickRequest::open("styleGuide").title(tl!("Load Style Guide")).filter(tl!("Style guides"), GUIDE_EXTENSIONS)
     };
     if let Some(folder) = app.session.path.as_deref().and_then(std::path::Path::parent) {
         request = request.directory(folder);
     }
-    let _ = app.ask_file(request, AfterPick::StyleGuide { document: app.session.document_id(), save });
-    None
+    let _ = app.ask_file(request, AfterPick::StyleGuide { document: app.session.document_id(), roles });
 }
 
 pub(crate) fn preview_path(app: &mut WordApp, path: &str, parent: Option<DialogId>) -> Result<DialogId, String> {
     let value = app.run("design.readStyleGuide", json!({"path": path}))?;
-    let guide = serde_json::from_value(value).map_err(|error| error.to_string())?;
-    let dialog = open_form(app, parent, StyleGuideForm { guide, document: app.session.document_id() });
-    Ok(dialog)
+    show_guide(app, parent, value, false)
+}
+
+fn show_guide(app: &mut WordApp, parent: Option<DialogId>, value: Value, save: bool) -> Result<DialogId, String> {
+    let mut guide: GuidePreview = serde_json::from_value(value).map_err(|error| error.to_string())?;
+    if save {
+        guide.plan.name = app.title_stem().to_owned();
+    }
+    let selection = guide.plan.all();
+    let source = guide.plan.clone();
+    guide.plan.selection = Some(selection.clone());
+    Ok(open_form(app, parent, StyleGuideForm { guide, source, selection, save, document: app.session.document_id(), ..Default::default() }))
 }
 
 #[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 struct StyleGuideForm {
+    source: GuidePlan,
     guide: GuidePreview,
     document: u64,
+    selection: GuideSelection,
+    save: bool,
+    expanded: BTreeSet<String>,
+    error: Option<String>,
+}
+
+impl StyleGuideForm {
+    fn selected_count(&self) -> String {
+        let styles = self.selection.roles.len();
+        let label = if styles == 1 {
+            tl!("1 style selected").to_owned()
+        } else {
+            crate::i18n::fmt(tl!("{count} styles selected"), &[("count", &styles.to_string())])
+        };
+        let theme = match (self.selection.colors, self.selection.fonts) {
+            _ if self.save => tl!("Theme included"),
+            (true, true) => tl!("Colors and fonts"),
+            (true, false) => tl!("Colors only"),
+            (false, true) => tl!("Fonts only"),
+            _ => tl!("Keep document theme"),
+        };
+        format!("{label} · {theme}")
+    }
+
+    fn enabled(&self) -> bool {
+        self.error.is_none()
+            && self.guide.plan.selection.as_ref() == Some(&self.selection)
+            && if self.save { !self.selection.roles.is_empty() } else { !self.selection.is_empty() && self.guide.changes }
+    }
+
+    fn theme(&mut self, ui: &mut Ui) {
+        let count = usize::from(self.selection.colors) + usize::from(self.selection.fonts);
+        Row::new().gap(Gap::Item).show(ui, |ui, _| {
+            disclosure(ui, &mut self.expanded, "theme", tl!("Theme"));
+            if let Some(on) = group_check(ui, tl!("Theme"), count, 2, !self.save) {
+                self.selection.colors = on;
+                self.selection.fonts = on;
+            }
+            if self.save {
+                Text::new(tl!("Required for .wss files")).show(ui);
+            } else {
+                Text::new(format!("{count} / 2")).show(ui);
+            }
+            for &rgb in &self.source.colors[4..10] {
+                swatch(ui, rgb);
+            }
+        });
+        if self.expanded.contains("theme") {
+            Stack::new().pad(Pad::Regular).gap(Gap::Tight).show(ui, |ui, _| {
+                Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                    Checkbox::new(Bind::bound(&mut self.selection.colors)).label(tl!("Color palette")).enabled(!self.save).show(ui);
+                    for &rgb in &self.source.colors {
+                        swatch(ui, rgb);
+                    }
+                });
+                Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                    Checkbox::new(Bind::bound(&mut self.selection.fonts)).label(tl!("Theme fonts")).enabled(!self.save).show(ui);
+                    Text::new(format!("{} · {}", self.source.heading_font, self.source.body_font)).show(ui);
+                });
+            });
+        }
+    }
+
+    fn styles(&mut self, ui: &mut Ui, character: bool) {
+        let (key, label) = if character { ("character", tl!("Character styles")) } else { ("paragraph", tl!("Paragraph styles")) };
+        let rows: Vec<_> = self.guide.plan.styles.iter().filter(|r| r.style_id.is_some() && r.character() == character).collect();
+        let roles = &mut self.selection.roles;
+        let count = rows.iter().filter(|r| roles.contains(&r.role)).count();
+        Row::new().gap(Gap::Item).show(ui, |ui, _| {
+            disclosure(ui, &mut self.expanded, key, label);
+            if let Some(on) = group_check(ui, label, count, rows.len(), !rows.is_empty()) {
+                roles.retain(|key| !rows.iter().any(|r| &r.role == key));
+                if on {
+                    roles.extend(rows.iter().map(|r| r.role.clone()));
+                }
+            }
+            Text::new(format!("{count} / {}", rows.len())).show(ui);
+        });
+        if !self.expanded.contains(key) {
+            return;
+        }
+        Stack::new().pad(Pad::Regular).gap(Gap::Tight).show(ui, |ui, _| {
+            if rows.is_empty() {
+                Text::new(tl!("No matching styles")).show(ui);
+            }
+            for &row in &rows {
+                let name = if row.create { tl!("Body Text (new)") } else { role_name(&row.role) };
+                Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                    disclosure(ui, &mut self.expanded, &row.role, name);
+                    let checked = roles.contains(&row.role);
+                    if let Some(&on) = Checkbox::new(Bind::given(checked)).label(name.to_owned()).id_salt(&row.role).show(ui).value() {
+                        roles.retain(|r| r != &row.role);
+                        if on {
+                            roles.push(row.role.clone());
+                        }
+                    }
+                    let summary = summary(row);
+                    if !summary.is_empty() {
+                        Text::new(summary).show(ui);
+                    }
+                    if let Some(rgb) = row.color {
+                        swatch(ui, rgb);
+                        let slot = row.theme_color.map_or_else(|| tl!("Fixed"), |theme| color_name(theme.color));
+                        Text::new(format!("{slot} · #{}", rgb.hex())).show(ui);
+                    } else if row.automatic_color {
+                        Text::new(tl!("Automatic")).show(ui);
+                    }
+                });
+                if self.expanded.contains(&row.role) {
+                    Stack::new().pad(Pad::Regular).gap(Gap::Tight).show(ui, |ui, _| {
+                        details(ui, row, self.save);
+                        paragraph_settings(ui, row, self.save);
+                    });
+                }
+            }
+        });
+    }
+
+    fn warnings(&mut self, ui: &mut Ui) {
+        for row in self.source.styles.iter().filter(|r| r.style_id.is_none()) {
+            Checkbox::new(Bind::given(false))
+                .label(format!("{} · {}", role_name(&row.role), tl!("No matching document style")))
+                .enabled(false)
+                .show(ui);
+        }
+        if self.save {
+            return;
+        }
+        for (font, substitute) in &self.guide.substitutions {
+            Text::new(crate::i18n::fmt(
+                tl!("{font} is unavailable. WordCraft will display {substitute}."),
+                &[("font", font), ("substitute", substitute)],
+            ))
+            .show(ui);
+        }
+        if !self.guide.affected.is_empty() {
+            let count = self.guide.affected.len();
+            let label = if count == 1 {
+                tl!("1 other style may change").to_owned()
+            } else {
+                crate::i18n::fmt(tl!("{count} other styles may change"), &[("count", &count.to_string())])
+            };
+            Divider::horizontal().show(ui);
+            Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                disclosure(ui, &mut self.expanded, "affected", tl!("Linked and inherited styles"));
+                Text::new(label.clone()).show(ui);
+            });
+            if self.expanded.contains("affected") {
+                Text::new(crate::i18n::fmt(
+                    tl!("These styles use linked colors or inherit from Normal. Their appearance may change even when unchecked. {styles}"),
+                    &[("styles", &self.guide.affected.join(", "))],
+                ))
+                .show(ui);
+            }
+        }
+    }
 }
 
 impl WordForm for StyleGuideForm {
     fn key(&self) -> &'static str {
-        "styleGuide"
+        if self.save { "saveStyleGuide" } else { "styleGuide" }
     }
 
     fn title(&self) -> Label {
-        tl!("Style Guide").into()
+        if self.save { tl!("Save Style Guide").into() } else { tl!("Load Style Guide").into() }
     }
 
     fn ok_label(&self) -> Option<Label> {
-        Some(tl!("Apply Style Guide").into())
+        Some(if self.save { tl!("Save…").into() } else { tl!("Apply Style Guide").into() })
     }
 
-    fn body(&mut self, ui: &mut Ui, _cx: &mut FormCx<'_, '_>, _asks: &mut Vec<Asks>) -> bool {
-        let plan = &self.guide.plan;
-        let missing = plan.styles.iter().filter(|row| row.style_id.is_none()).map(|row| role_name(&row.role)).collect::<Vec<_>>();
-        Stack::new().gap(Gap::Stack).pad(Pad::Regular).show(ui, |ui, _| {
-            Text::new(plan.name.clone()).role(TypeRole::Heading).show(ui);
-            if missing.len() == plan.styles.len() {
+    fn collection_body(&self) -> bool {
+        true
+    }
+
+    fn body(&mut self, ui: &mut Ui, _cx: &mut FormCx<'_, '_>, asks: &mut Vec<Asks>) -> bool {
+        Stack::new().least_width(LeastWidth::Line).gap(Gap::Stack).pad(Pad::Regular).show(ui, |ui, _| {
+            Text::new(self.source.name.clone()).role(TypeRole::Heading).show(ui);
+            if self.source.styles.iter().all(|r| r.style_id.is_none()) {
                 Text::new(tl!("No styles in this guide match the document.")).show(ui);
+                self.warnings(ui);
                 return;
             }
-            Grid::new(&[ColumnWidth::Content; 4]).gap(Gap::Item).show(ui, |ui, _| {
-                for title in [tl!("Document Style"), tl!("Font"), tl!("Size"), tl!("Color")] {
-                    Text::new(title).role(TypeRole::BodyStrong).show(ui);
+            Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                if Button::new(tl!("Select all")).show(ui).clicked() {
+                    self.selection = self.source.all();
                 }
-                for row in plan.styles.iter().filter(|r| r.style_id.is_some()) {
-                    let target = self.guide.sizes.iter().find(|item| item.role == row.role).and_then(|item| item.target.as_ref());
-                    let name = if row.create { tl!("Body Text (new)") } else { target.map_or_else(|| role_name(&row.role), |t| t.name.as_str()) };
-                    Text::new(name.to_string()).show(ui);
-                    let mut font = row.font.clone().unwrap_or_else(|| if row.bold.is_some() { tl!("Inherited").into() } else { "—".into() });
-                    if row.bold == Some(true) {
-                        font = crate::i18n::fmt(tl!("{font} Bold"), &[("font", &font)]);
-                    }
-                    Text::new(font).show(ui);
-                    let size = match (row.size_pt, target) {
-                        (Some(size), Some(old)) if size != old.current_size_pt => {
-                            format!("{} → {}", points(old.current_size_pt), points(size))
-                        }
-                        (Some(size), _) => points(size),
-                        _ => "—".to_string(),
-                    };
-                    Text::new(size).show(ui);
-                    if row.automatic_color {
-                        Text::new(tl!("Automatic")).show(ui);
-                    } else if let Some(rgb) = row.color {
-                        Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                            swatch(ui, rgb);
-                            let slot = row.theme_color.map_or_else(|| tl!("Fixed"), |theme| color_name(theme.color));
-                            Text::new(format!("{slot} · #{}", rgb.hex())).show(ui);
-                        });
-                    } else {
-                        Text::new("—").show(ui);
-                    }
+                if Button::new(tl!("Clear")).show(ui).clicked() {
+                    self.selection = GuideSelection { colors: self.save, fonts: self.save, ..Default::default() };
                 }
+            });
+            Stack::new().fill_width().scroll(Scroll::vertical()).gap(Gap::Item).show(ui, |ui, _| {
+                self.theme(ui);
+                Divider::horizontal().show(ui);
+                self.styles(ui, false);
+                Divider::horizontal().show(ui);
+                self.styles(ui, true);
+                self.warnings(ui);
             });
             Divider::horizontal().show(ui);
-            Row::new().gap(Gap::Item).show(ui, |ui, _| {
-                Text::new(tl!("Theme accents")).role(TypeRole::BodyStrong).show(ui);
-                for &rgb in &self.guide.accents {
-                    swatch(ui, rgb);
-                }
-            });
-            if !missing.is_empty() {
-                Text::new(crate::i18n::fmt(tl!("Unmapped styles · {styles}"), &[("styles", &missing.join(", "))])).show(ui);
-            }
-            for (font, substitute) in &self.guide.substitutions {
-                Text::new(crate::i18n::fmt(
-                    tl!("{font} is unavailable. WordCraft will display {substitute}."),
-                    &[("font", font), ("substitute", substitute)],
-                ))
-                .show(ui);
-            }
-            if !self.guide.changes {
-                Text::new(tl!("This guide is already applied.")).show(ui);
+            Text::new(self.selected_count()).role(TypeRole::BodyStrong).show(ui);
+            if let Some(error) = &self.error {
+                Text::new(error.clone()).show(ui);
+            } else if !self.save && !self.selection.is_empty() && !self.guide.changes && self.guide.plan.selection.as_ref() == Some(&self.selection) {
+                Text::new(tl!("The selected settings are already applied.")).show(ui);
             }
         });
-        self.guide.changes
+        if self.guide.plan.selection.as_ref() != Some(&self.selection) {
+            asks.push(Asks::Act(0));
+            ui.ctx().request_repaint();
+        }
+        self.enabled()
     }
 
     fn check(&self, app: &WordApp) -> Result<(), Label> {
-        if app.has_document() && self.document == app.session.document_id() {
+        if app.has_document() && self.document == app.session.document_id() && self.enabled() {
             Ok(())
         } else {
-            Err(tl!("The document changed. Open the guide again to see the current styles.").into())
+            Err(tl!("The document or selection changed. Review the guide again.").into())
         }
     }
 
     fn commands(&self) -> Vec<(String, Value)> {
-        vec![("design.applyStyleGuide".into(), json!(self.guide.plan))]
+        if self.save { Vec::new() } else { vec![("design.applyStyleGuide".into(), json!(self.guide.plan))] }
     }
 
     fn applied(&mut self, app: &mut WordApp, filed: Filed, outcome: Result<&[Value], &str>) {
-        if matches!(filed, Filed::Ok) && outcome.is_ok() {
+        if matches!(filed, Filed::Act(_)) {
+            self.error = None;
+            if self.save {
+                self.guide.plan.selection = Some(self.selection.clone());
+            } else {
+                match self.source.preview(&app.session, Some(self.selection.clone())) {
+                    Ok(preview) => self.guide = preview,
+                    Err(error) => {
+                        self.guide.plan.selection = Some(self.selection.clone());
+                        self.error = Some(error.to_string());
+                    }
+                }
+            }
+            crate::announce::say(app, self.error.clone().unwrap_or_else(|| self.selected_count()));
+        } else if matches!(filed, Filed::Ok) && outcome.is_ok() {
+            if self.save {
+                pick(app, Some(self.selection.roles.clone()));
+                return;
+            }
             let message = tl!("Applied the style guide.");
             app.status(message);
             crate::announce::say(app, message.to_string());
         }
+    }
+}
+
+fn disclosure(ui: &mut Ui, expanded: &mut BTreeSet<String>, key: &str, name: &str) {
+    let label = crate::i18n::fmt(tl!("{name} details"), &[("name", name)]);
+    if let Some(&on) = Disclosure::new(Bind::given(expanded.contains(key))).label(label).id_salt(("details", key)).show(ui).value() {
+        if on {
+            expanded.insert(key.to_owned());
+        } else {
+            expanded.remove(key);
+        }
+    }
+}
+
+fn group_check(ui: &mut Ui, label: &str, count: usize, total: usize, enabled: bool) -> Option<bool> {
+    let check = if count > 0 && count < total { Mixed::Mixed } else { Mixed::Same(count > 0) };
+    Checkbox::new(Bind::given(check)).label(label.to_string()).enabled(enabled).id_salt(("group", label)).show(ui).value().copied()
+}
+
+fn summary(row: &GuideStyle) -> String {
+    let mut parts = Vec::new();
+    if let Some(font) = &row.font {
+        parts.push(font.clone());
+    }
+    if row.bold == Some(true) {
+        parts.push(tl!("Bold").to_owned());
+    }
+    if let Some(size) = row.size_pt {
+        parts.push(points(size));
+    }
+    if parts.is_empty() && row.paragraph.is_some() {
+        parts.push(tl!("Paragraph settings").to_owned());
+    }
+    parts.join(" · ")
+}
+
+fn details(ui: &mut Ui, row: &GuideStyle, save: bool) {
+    let current = row.current.as_ref().filter(|_| !save);
+    let mut field = |label: &str, old: Option<String>, new: String| {
+        let change = match old {
+            Some(v) if v != new => format!("{v} → {new}"),
+            _ => new,
+        };
+        Text::new(format!("{label} · {change}")).show(ui);
+    };
+    if let Some(font) = &row.font {
+        field(tl!("Font"), current.map(|c| c.font.clone()), font.clone());
+    }
+    if let Some(bold) = row.bold {
+        let weight = |v: bool| if v { tl!("Bold").to_owned() } else { tl!("Regular").to_owned() };
+        field(tl!("Weight"), current.map(|c| weight(c.bold)), weight(bold));
+    }
+    if let Some(size) = row.size_pt {
+        field(tl!("Size"), current.map(|c| points(c.size_pt)), points(size));
+    }
+    if row.color.is_some() || row.automatic_color {
+        let color = |v: Option<wordcraft_doc::Rgb>| v.map_or_else(|| tl!("Automatic").to_owned(), |rgb| format!("#{}", rgb.hex()));
+        field(tl!("Color"), current.map(|c| color(c.color)), color(row.color));
+    }
+}
+
+fn paragraph_settings(ui: &mut Ui, row: &GuideStyle, save: bool) {
+    let (Some(old), Some(new)) = (row.current_paragraph, row.paragraph) else { return };
+    let mut fields = Vec::new();
+    let mut add = |name: &str, from: String, to: String| {
+        fields.push(if save || from == to { format!("{name} {to}") } else { format!("{name} {from} → {to}") });
+    };
+    if let (Some(before), Some(after)) = (old.alignment, new.alignment) {
+        add(tl!("Alignment"), alignment(before).into(), alignment(after).into());
+    }
+    if let (Some(before), Some(after)) = (old.line_spacing, new.line_spacing) {
+        add(tl!("Line spacing"), line_spacing(before), line_spacing(after));
+    }
+    for (label, before, after) in [
+        (tl!("Before"), old.space_before_pt, new.space_before_pt),
+        (tl!("After"), old.space_after_pt, new.space_after_pt),
+        (tl!("Left indent"), old.left_indent_pt, new.left_indent_pt),
+        (tl!("Right indent"), old.right_indent_pt, new.right_indent_pt),
+    ] {
+        if let Some(value) = after {
+            let from = match before {
+                Some(n) if n != value => n.to_string(),
+                Some(n) => points(n as f32),
+                None => tl!("Automatic").to_string(),
+            };
+            add(label, from, points(value as f32));
+        }
+    }
+    if new.first_line_indent_pt.is_some() || new.hanging_indent_pt.is_some() {
+        let indent = |p: Paragraph| {
+            if let Some(n) = p.hanging_indent_pt.filter(|n| *n != 0.0) {
+                format!("{} {}", tl!("Hanging"), points(n as f32))
+            } else if let Some(n) = p.first_line_indent_pt.filter(|n| *n != 0.0) {
+                format!("{} {}", tl!("First line"), points(n as f32))
+            } else {
+                tl!("None").to_string()
+            }
+        };
+        add(tl!("Special indent"), indent(old), indent(new));
+    }
+    let name = if row.create { tl!("Body Text (new)") } else { role_name(&row.role) };
+    Text::new(format!("{name} · {}", fields.join(" · "))).show(ui);
+}
+
+fn alignment(value: Alignment) -> &'static str {
+    match value {
+        Alignment::Left => tl!("Left"),
+        Alignment::Center => tl!("Center"),
+        Alignment::Right => tl!("Right"),
+        Alignment::Justify => tl!("Justify"),
+        Alignment::Distribute => tl!("Distribute"),
+    }
+}
+
+fn line_spacing(value: LineSpacing) -> String {
+    match value {
+        LineSpacing::Multiple(n) => format!("{}%", (n * 10000.0).round() / 100.0),
+        LineSpacing::Exactly(n) => format!("{} {}", tl!("Exactly"), points(n as f32)),
+        LineSpacing::AtLeast(n) => format!("{} {}", tl!("At least"), points(n as f32)),
     }
 }
 

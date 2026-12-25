@@ -79,14 +79,18 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("design.applyGuideSizes", "Apply Guide Font Sizes", "Design › Document Formatting", style_guide::apply_sizes)
             .params(style_guide::SIZE_PARAMS),
         CommandSpec::new("design.applyStyleGuide", "Apply Style Guide", "Design › Themes", style_guide::apply_guide)
-            .params("The resolved theme and mapped styles returned by design.readStyleGuide"),
+            .params("The design.readStyleGuide result, optionally with selection {roles, colors, fonts}"),
         #[cfg(not(target_arch = "wasm32"))]
         CommandSpec::new("design.readStyleGuide", "Read Style Guide", "Design › Themes", style_guide::read_guide)
-            .params(r#"{"path": path to a .wss or .json style guide}"#)
+            .params(r#"{"path": path to a .wss or .json guide, "selection"?: {"roles": [string], "colors"?: bool, "fonts"?: bool}}"#)
+            .pure(),
+        #[cfg(not(target_arch = "wasm32"))]
+        CommandSpec::new("design.previewStyleGuideExport", "Preview Style Guide Export", "Design › Themes", style_guide::preview_export)
+            .params("Preview named styles and required theme without writing a file")
             .pure(),
         #[cfg(not(target_arch = "wasm32"))]
         CommandSpec::new("design.saveStyleGuide", "Save Style Guide", "Design › Themes", style_guide::save_guide)
-            .params(r#"{"path": path to a .wss file} — export the document theme and named page styles without saving the document"#)
+            .params(r#"{"path": path to a .wss file, "roles"?: [string]} — export only these roles and the required theme"#)
             .pure(),
         CommandSpec::new("design.watermark", "Watermark", "Design › Page Background", watermark)
             .params(r#"{"text"?: string, "remove"?: bool, "diagonal"?: bool, "color"?: "RRGGBB"}"#),

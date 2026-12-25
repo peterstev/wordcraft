@@ -370,3 +370,179 @@ fn guide_refuses_to_create_body_text_over_a_conflicting_style() {
     assert!(s.doc.styles.get("BodyText").is_none());
     assert_eq!(s.doc.styles.get("Normal").unwrap().chr.font.as_deref(), Some("Georgia"));
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn paragraph_guide_changes_only_named_properties_and_round_trips() {
+    use wordcraft_doc::Align;
+    use wordcraft_doc::props::LineSpacing;
+    let mut s = Session::new(Document::from_text("Styled prose"));
+    let mut body = s.doc.styles.get("Normal").unwrap().clone();
+    body.id = "BodyText".into();
+    body.name = "Body Text".into();
+    body.based_on = Some("Normal".into());
+    body.para = wordcraft_doc::ParaProps {
+        space_before: Some(7.0),
+        space_after_auto: Some(true),
+        indent_first_chars: Some(2.0),
+        keep_next: Some(true),
+        line_spacing: Some(LineSpacing::Exactly(17.0)),
+        ..Default::default()
+    };
+    std::sync::Arc::make_mut(&mut s.doc.styles).upsert(body);
+    let pos = Pos::body(0, 0);
+    let direct = &mut s.doc.para_mut(pos.story, &pos.path).unwrap().props;
+    direct.style = Some("BodyText".into());
+    direct.space_after = Some(22.0);
+    let original = s.doc.clone();
+    let depth = s.undo_depth();
+    let path = std::env::temp_dir().join(format!("paragraph-guide-{}.wss", std::process::id()));
+    let mut guide = print_guide();
+    let fields = json!({"alignment":"justify","lineSpacing":{"rule":"multiple","value":1.15},"spaceAfterPt":6.8,
+                       "leftIndentPt":18.0,"rightIndentPt":-3.0,"hangingIndentPt":9.0});
+    guide["styles"] = json!({"bodyText":{"paragraph":fields}});
+    std::fs::write(&path, guide.to_string()).unwrap();
+    let params = json!({"path":path});
+    let plan = s.run("design.readStyleGuide", &params).unwrap();
+    let row = &plan["styles"][0];
+    assert_eq!(row["paragraph"], fields);
+    assert_eq!(row["currentParagraph"]["lineSpacing"]["rule"], "exactly");
+    assert!(row["currentParagraph"].get("spaceAfterPt").is_none());
+    assert_eq!(original, s.doc);
+    s.run("design.applyStyleGuide", &plan).unwrap();
+    assert_eq!(s.undo_depth(), depth + 1);
+    assert_eq!(original.styles.get("Normal"), s.doc.styles.get("Normal"));
+    assert_eq!(s.doc.para_at(&pos).unwrap().props, original.para_at(&pos).unwrap().props);
+    let saved = io::save_bytes("guide.docx", &s.doc).unwrap();
+    let mut target = Session::new(io::open_bytes("guide.docx", &saved).unwrap());
+    let p = target.doc.styles.get("BodyText").unwrap().para.clone();
+    assert_eq!(p.space_before, original.styles.get("BodyText").unwrap().para.space_before);
+    assert_eq!(p.line_spacing, Some(LineSpacing::Multiple(1.15)));
+    assert_eq!(p.space_after, Some(6.8));
+    assert_eq!(p.align, Some(Align::Justify));
+    assert_eq!(p.indent_first, Some(-9.0));
+    assert_eq!(p.keep_next, Some(true));
+    let rp = target.doc.styles.resolve_para(&wordcraft_doc::ParaProps { style: Some("BodyText".into()), ..Default::default() });
+    assert_eq!(rp.space_after, p.space_after.unwrap());
+    assert_eq!(rp.indent_first, p.indent_first.unwrap());
+    assert_eq!(target.run("design.readStyleGuide", &params).unwrap()["changes"], false);
+    target.run("design.saveStyleGuide", &params).unwrap();
+    let file: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for (key, value) in fields.as_object().unwrap() {
+        assert_eq!(&file["styles"]["bodyText"]["paragraph"][key], value);
+    }
+    assert!(file["styles"]["emphasis"].get("paragraph").is_none());
+    let mut fresh = Session::new(Document::new());
+    let exported = fresh.run("design.readStyleGuide", &params).unwrap();
+    fresh.run("design.applyStyleGuide", &exported).unwrap();
+    let reapplied = &fresh.doc.styles.get("BodyText").unwrap().para;
+    assert_eq!(reapplied.line_spacing, p.line_spacing);
+    assert_eq!(reapplied.indent_first, p.indent_first);
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc, original);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn invalid_and_stale_paragraph_plans_leave_the_entire_document_untouched() {
+    let mut s = Session::new(Document::new());
+    let path = std::env::temp_dir().join(format!("unsafe-paragraph-{}.wss", std::process::id()));
+    let mut file = print_guide();
+    let params = json!({"path":path});
+    file["styles"]["emphasis"] = json!({"paragraph":{"alignment":"left"}});
+    std::fs::write(&path, file.to_string()).unwrap();
+    assert!(s.run("design.readStyleGuide", &params).is_err());
+    file["styles"] =
+        json!({"normal":{"page":{"sizePt":18}},"bodyText":{"paragraph":{"firstLineIndentPt":10,"lineSpacing":{"rule":"atLeast","value":16}}}});
+    std::fs::write(&path, file.to_string()).unwrap();
+    let preview = s.run("design.readStyleGuide", &params).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let mut invalid = preview.clone();
+    invalid["styles"][1]["paragraph"]["hangingIndentPt"] = json!(1);
+    let original = s.doc.clone();
+    assert!(s.run("design.applyStyleGuide", &invalid).is_err());
+    assert_eq!(s.doc, original);
+    std::sync::Arc::make_mut(&mut s.doc.styles).get_mut("Normal").unwrap().para.indent_first = Some(8.0);
+    let edited = s.doc.clone();
+    assert!(s.run("design.applyStyleGuide", &preview).is_err());
+    assert_eq!(s.doc, edited);
+    let mut clean = Session::new(original);
+    clean.run("design.applyStyleGuide", &preview).unwrap();
+    let p = &clean.doc.styles.get("BodyText").unwrap().para;
+    assert_eq!(p.indent_first, Some(10.0));
+    assert_eq!(p.line_spacing, Some(wordcraft_doc::props::LineSpacing::AtLeast(16.0)));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn style_guide_body_only_uses_the_document_theme_and_exports_no_base_style() {
+    let mut s = Session::new(Document::from_text("Unchanged content"));
+    let path = std::env::temp_dir().join(format!("guide-selection-{}.wss", std::process::id()));
+    let mut source = print_guide();
+    source["styles"]["bodyText"] = json!({
+        "font":{"themeRole":"minor"},"color":{"slot":"accent2"},
+        "page":{"sizePt":16},"paragraph":{"spaceAfterPt":8}
+    });
+    std::fs::write(&path, source.to_string()).unwrap();
+    let before = s.doc.clone();
+    let selection = json!({"roles":["bodyText"]});
+    let preview = s.run("design.readStyleGuide", &json!({"path":path, "selection":selection})).unwrap();
+    let row = preview["styles"].as_array().unwrap().iter().find(|r| r["role"] == "bodyText").unwrap();
+    assert_eq!(row["color"], json!(before.settings.theme_colors[5]));
+    assert_eq!(row["font"], before.settings.minor_font);
+    for roles in [json!([]), json!(["bodyText", "bodyText"]), json!(["custom"]), json!(["missing"])] {
+        let mut invalid = preview.clone();
+        invalid["selection"]["roles"] = roles;
+        assert!(s.run("design.applyStyleGuide", &invalid).is_err());
+        assert_eq!(s.doc, before);
+    }
+    s.run("design.applyStyleGuide", &preview).unwrap();
+    assert_eq!(s.doc.settings, before.settings);
+    assert_eq!(s.doc.styles.get("Normal"), before.styles.get("Normal"));
+    let body = s.doc.styles.get("BodyText").unwrap();
+    assert_eq!(body.chr.color, Some(wordcraft_doc::TextColor::Rgb(before.settings.theme_colors[5])));
+    assert_eq!(body.chr.font.as_ref(), Some(&before.settings.minor_font));
+    assert_eq!(body.para.space_after, Some(8.0));
+    assert_eq!(s.run("design.readStyleGuide", &json!({"path":path, "selection":selection})).unwrap()["changes"], false);
+    s.run("design.saveStyleGuide", &json!({"path":path,"roles":["bodyText"]})).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(saved["styles"].as_object().unwrap().len(), 1);
+    assert_eq!(saved["styles"]["bodyText"]["color"]["slot"], "accent2");
+    assert_eq!(saved["theme"]["fonts"]["minor"], before.settings.minor_font);
+    for roles in [json!([]), json!(["normal", "normal"]), json!(["bodyText", "missing"])] {
+        assert!(s.run("design.saveStyleGuide", &json!({"path":path,"roles":roles})).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc, before);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn style_guide_theme_components_can_be_chosen_independently() {
+    let mut s = Session::new(Document::from_text("Sample"));
+    let path = std::env::temp_dir().join(format!("guide-components-{}.wss", std::process::id()));
+    let mut source = print_guide();
+    source["styles"]["bodyText"] = json!({"font":{"themeRole":"major","faceName":"Arial"},"color":{"rgb":"#879ABC"}});
+    std::fs::write(&path, source.to_string()).unwrap();
+    let mut plan = s.run("design.readStyleGuide", &json!({"path":path})).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let before = s.doc.clone();
+    plan["selection"] = json!({"roles":[],"colors":true});
+    s.run("design.applyStyleGuide", &plan).unwrap();
+    assert_ne!(s.doc.settings.theme_colors, before.settings.theme_colors);
+    assert_eq!(s.doc.settings.major_font, before.settings.major_font);
+    assert_eq!(s.doc.settings.theme_name, before.settings.theme_name);
+    assert!(s.doc.styles.get("BodyText").is_none());
+    s.run("edit.undo", &json!({})).unwrap();
+    plan["selection"] = json!({"roles":["bodyText"],"fonts":true});
+    s.run("design.applyStyleGuide", &plan).unwrap();
+    assert_ne!(s.doc.settings.major_font, before.settings.major_font);
+    assert_eq!(s.doc.settings.theme_colors, before.settings.theme_colors);
+    let body = s.doc.styles.get("BodyText").unwrap();
+    assert_eq!(body.chr.font.as_deref(), Some("Arial"));
+    assert_eq!(body.chr.color, Some(wordcraft_doc::TextColor::Rgb(wordcraft_doc::Rgb(0x87, 0x9a, 0xbc))));
+}

@@ -3808,7 +3808,9 @@ fn modify_style_for_new_documents_with_a_read_only_template() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn style_guide_identifies_distinct_theme_links_for_matching_swatches() {
-    let mut h = app_harness(app_with("Heading"));
+    let mut app = app_with("Heading");
+    std::sync::Arc::make_mut(&mut app.session.doc.styles).get_mut("Normal").unwrap().para.space_after = Some(2.0);
+    let mut h = app_harness(app);
     h.run_steps(2);
     let path = std::env::temp_dir().join(format!("wordcraft-guide-preview-{}.wss", std::process::id()));
     let guide = json!({
@@ -3817,17 +3819,22 @@ fn style_guide_identifies_distinct_theme_links_for_matching_swatches() {
             "colors":{"dk1":"101010","lt1":"FFFFFF","dk2":"171717","lt2":"EEEEEE",
                 "accent1":"234567","accent2":"234567","accent3":"112233","accent4":"223344",
                 "accent5":"334455","accent6":"445566","hlink":"335577","folHlink":"883399"}},
-        "styles":{"title":{"color":{"slot":"accent1"}},"heading1":{"color":{"slot":"accent2"}}}
+        "styles":{"title":{"color":{"slot":"accent1"}},"heading1":{"color":{"slot":"accent2"}},
+                  "normal":{"paragraph":{"spaceAfterPt":6.8}}}
     });
     std::fs::write(&path, guide.to_string()).unwrap();
     open_named(&mut h, "styleGuide", json!({"path":path}));
     std::fs::remove_file(path).unwrap();
+    press(&mut h, "Paragraph styles details");
+    press(&mut h, "Normal details");
     for label in ["Accent 1 · #234567", "Accent 2 · #234567"] {
         assert!(h.query_by_label(label).is_some(), "{label} identifies the slot as well as the color");
     }
+    assert!(h.query_by_label("Normal · After 2 → 6.8 pt").is_some());
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
     assert!(h.query_by_label("Apply Style Guide").is_none());
+    assert_eq!(h.state().session.doc.styles.get("Normal").unwrap().para.space_after, Some(6.8));
     h.state_mut().run("design.themeColors", json!({"name":"Studio"})).unwrap();
     let doc = &h.state().session.doc;
     for (style, index) in [("Title", 4), ("Heading1", 5)] {
@@ -3906,4 +3913,37 @@ fn font_dialog_scroll_over_spacing_moves_the_body() {
         assert!(after < before, "{source:?} should scroll the dialog body up: {before} -> {after}");
         assert_eq!(current, value, "{source:?} must leave spacing unchanged");
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn style_guide_clear_and_select_only_body_text_preserves_normal_and_theme() {
+    use egui::accesskit::{Role, Toggled};
+    let mut h = app_harness(app_with("Unchanged"));
+    h.run_steps(2);
+    let path = std::env::temp_dir().join(format!("wordcraft-guide-body-only-{}.wss", std::process::id()));
+    let before = h.state().session.doc.clone();
+    h.state_mut().run("design.saveStyleGuide", json!({"path":path})).unwrap();
+    let mut guide: Json = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    guide["theme"]["fonts"]["minor"] = json!("Georgia");
+    guide["theme"]["colors"]["accent2"] = json!("#126E9C");
+    guide["styles"]["normal"] = json!({"page":{"sizePt":27}});
+    guide["styles"]["bodyText"] = json!({"font":{"themeRole":"minor"},"color":{"slot":"accent2"},"page":{"sizePt":14}});
+    std::fs::write(&path, guide.to_string()).unwrap();
+    open_named(&mut h, "styleGuide", json!({"path":path}));
+    std::fs::remove_file(path).unwrap();
+    press(&mut h, "Clear");
+    assert!(h.get_by_label("Apply Style Guide").accesskit_node().is_disabled());
+    press(&mut h, "Paragraph styles details");
+    h.get_by_role_and_label(Role::CheckBox, "Body Text (new)").click();
+    h.run_steps(3);
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Paragraph styles").accesskit_node().toggled(), Some(Toggled::Mixed));
+    press(&mut h, "Paragraph styles details");
+    press(&mut h, "Apply Style Guide");
+    let doc = &h.state().session.doc;
+    assert_eq!(doc.settings, before.settings);
+    assert_eq!(doc.styles.get("Normal"), before.styles.get("Normal"));
+    assert_eq!(doc.styles.get("BodyText").unwrap().chr.size, Some(14.0));
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.state().session.doc, before);
 }

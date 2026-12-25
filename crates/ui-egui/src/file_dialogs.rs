@@ -142,7 +142,7 @@ pub(crate) enum AfterPick {
     Sources,
     /// Load or save a guide for the document that opened the chooser.
     #[cfg(not(target_arch = "wasm32"))]
-    StyleGuide { document: u64, save: bool },
+    StyleGuide { document: u64, roles: Option<Vec<String>> },
 }
 
 /// What to do once Save As has written the document.
@@ -500,14 +500,14 @@ impl WordApp {
                 self.load_recipients(json!({"path": path}))
             }
             #[cfg(not(target_arch = "wasm32"))]
-            AfterPick::StyleGuide { document, save } => {
+            AfterPick::StyleGuide { document, roles } => {
                 let Some(path) = picked else { return Ok(json!({"cancelled": true})) };
                 if !self.has_document() || self.session.document_id() != document {
                     let error = tl!("The document changed while the file dialog was open.").to_string();
                     self.status(error.clone());
                     return Err(error);
                 }
-                if save {
+                if let Some(roles) = roles {
                     let path = if std::path::Path::new(&path).extension().is_none() {
                         let suggested = format!("{path}.wss");
                         if std::path::Path::new(&suggested).exists() {
@@ -520,9 +520,13 @@ impl WordApp {
                     } else {
                         path
                     };
-                    let result = self.run("design.saveStyleGuide", json!({"path":path}));
-                    if result.is_ok() {
-                        let message = tl!("Saved the style guide.");
+                    let result = self.run("design.saveStyleGuide", json!({"path":path,"roles":roles}));
+                    if let Ok(saved) = &result {
+                        let message = if saved["omittedParagraphProperties"].as_array().is_some_and(|items| !items.is_empty()) {
+                            tl!("Saved the style guide. Automatic spacing and character-based indents cannot be exported.")
+                        } else {
+                            tl!("Saved the style guide.")
+                        };
                         self.status(message);
                         crate::announce::say(self, message.to_string());
                     }
