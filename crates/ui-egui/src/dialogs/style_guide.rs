@@ -224,7 +224,8 @@ impl StyleGuideForm {
 
     fn font_summary(&self) -> String {
         match self.guide.substitutions.len() {
-            0 => tl!("All requested fonts available").to_owned(),
+            0 if self.guide.font_checks.iter().any(|c| !c.simulated_bold.is_empty()) => tl!("Bold face missing").to_owned(),
+            0 => tl!("All font families available").to_owned(),
             1 => tl!("1 missing font").to_owned(),
             n => crate::i18n::fmt(tl!("{count} missing fonts"), &[("count", &n.to_string())]),
         }
@@ -255,6 +256,7 @@ impl StyleGuideForm {
                 disclosure(ui, &mut self.expanded, &key, font);
                 let message = match &check.shown_as {
                     Some(substitute) => crate::i18n::fmt(tl!("{font} · shown as {substitute}"), &[("font", font), ("substitute", substitute)]),
+                    None if !check.simulated_bold.is_empty() => crate::i18n::fmt(tl!("{font} · simulated bold"), &[("font", font)]),
                     None => crate::i18n::fmt(tl!("{font} · available"), &[("font", font)]),
                 };
                 Text::new(message).show(ui);
@@ -271,6 +273,10 @@ impl StyleGuideForm {
                         .collect();
                     uses.extend(check.roles.iter().map(|key| role_name(key)));
                     Text::new(uses.join(", ")).show(ui);
+                    if !check.simulated_bold.is_empty() {
+                        let names = check.simulated_bold.iter().map(|r| role_name(r)).collect::<Vec<_>>().join(", ");
+                        Text::new(crate::i18n::fmt(tl!("WordCraft will simulate bold for {styles}."), &[("styles", &names)])).show(ui);
+                    }
                     let mut linked = false;
                     for role in &check.theme_roles {
                         let Some(source) = self.guide.plan.font_sources.get(role) else { continue };
@@ -306,7 +312,7 @@ impl StyleGuideForm {
                             &[("font", font), ("styles", &styles)],
                         ))
                         .show(ui);
-                    } else if !linked && check.shown_as.is_some() {
+                    } else if !linked && (check.shown_as.is_some() || !check.simulated_bold.is_empty()) {
                         Text::new(tl!("Ask the designer for a licensed font file, then choose Add Font.")).show(ui);
                     }
                 });

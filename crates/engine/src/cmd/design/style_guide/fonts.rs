@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 pub struct GuideFontCheck {
     pub family: String,
     pub shown_as: Option<String>,
+    /// The selected styles that would use a simulated bold face.
+    pub simulated_bold: Vec<String>,
     /// Names of faces listed in the bundled store. A listing is not an installation.
     pub store_styles: Vec<String>,
     pub publisher_url: Option<String>,
@@ -42,7 +44,7 @@ pub fn publisher_link(raw: &str) -> Option<(String, String)> {
 impl GuidePlan {
     pub(super) fn font_checks(&self, s: &Session) -> Vec<GuideFontCheck> {
         let mut checks = Vec::<GuideFontCheck>::new();
-        let mut record = |font: &str, theme: Option<FontRole>, role: Option<&str>| {
+        let mut record = |font: &str, theme: Option<FontRole>, style: Option<&super::GuideStyle>| {
             if font.trim().is_empty() {
                 return;
             }
@@ -67,7 +69,12 @@ impl GuidePlan {
             }
             let Some(check) = checks.iter_mut().find(|c| c.family == font) else { return };
             check.theme_roles.extend(theme);
-            check.roles.extend(role.map(str::to_owned));
+            if let Some(row) = style {
+                check.roles.push(row.role.clone());
+                if row.bold == Some(true) && check.shown_as.is_none() && wordcraft_fonts::word::resolve(font, true, false).synth_bold {
+                    check.simulated_bold.push(row.role.clone());
+                }
+            }
         };
         if self.fonts() {
             record(&self.heading_font, Some(FontRole::Major), None);
@@ -75,7 +82,7 @@ impl GuidePlan {
         }
         for row in self.styles.iter().filter(|r| self.includes(r) && r.style_id.is_some()) {
             if let Some(family) = &row.font {
-                record(family, None, Some(&row.role));
+                record(family, None, Some(row));
             }
         }
         checks

@@ -3988,6 +3988,8 @@ fn style_guide_rechecks_a_new_font_in_place_and_cancels_without_editing() {
     assert!(h.query_by_label("Guide notes · Request the family.").is_some());
     assert_eq!(fields_of(h.state(), "styleGuide")["selection"], selected);
     assert!(h.query_by_label("Theme fonts").is_some());
+    press(&mut h, "Select all");
+    assert!(h.query_by_label("Test Family 52 · simulated bold").is_some());
     h.state_mut().run("font.remove", json!({"family":FAMILY})).unwrap();
     h.run_steps(3);
     assert!(h.query_by_label("1 missing font").is_some());
