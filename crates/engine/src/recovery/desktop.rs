@@ -770,6 +770,10 @@ impl Store {
         result
     }
     fn write_snapshot(&mut self, mut s: Snapshot) -> Result<(), SaveError> {
+        // Font guidance belongs to the open session and explicit guide exports only.
+        // Omit it from the worker's copy so the strict read-back check still covers the whole saved document.
+        s.document.major_font_source = None;
+        s.document.minor_font_source = None;
         let dir = self.root.join(&s.info.id);
         if !dir.exists() {
             if self.directories()?.len() >= MAX_RECORDS {

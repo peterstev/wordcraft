@@ -53,6 +53,31 @@ fn snapshot(id: &str, text: &str) -> Snapshot {
 }
 
 #[test]
+fn recovery_keeps_the_theme_but_leaves_font_instructions_in_the_open_document() {
+    use wordcraft_doc::{AppliedFontSource, GuideFontSource};
+    let t = Temp::new();
+    let mut s = session(&t.0);
+    s.run("design.themeFonts", &json!({"heading":"Summit", "body":"Valley"})).unwrap();
+    let expected = s.doc.clone();
+    let source = |family: &str| {
+        Some(Arc::new(AppliedFontSource {
+            family: family.into(),
+            advice: GuideFontSource { publisher_url: None, install_notes: Some("Private installation notes".into()), fallback: None },
+        }))
+    };
+    s.doc.major_font_source = source(&expected.settings.major_font);
+    s.doc.minor_font_source = source(&expected.settings.minor_font);
+    let live = s.doc.clone();
+    save_now(&mut s);
+    assert_eq!(s.recovery_error(), None);
+    assert_eq!(s.doc, live);
+    let dir = t.0.join(s.recovery_slot.id.as_ref().unwrap());
+    let path = &Store::files(&dir).unwrap()[0];
+    assert!(!fs::read_to_string(path).unwrap().contains("Private installation notes"));
+    assert_eq!(read_snapshot(path).unwrap().document, expected);
+}
+
+#[test]
 fn deepest_editable_equations_keep_a_readable_recovery_snapshot() {
     for (structure, count) in [("frac.stacked", 31), ("mat.2x2", 15)] {
         let profile = Temp::new();
