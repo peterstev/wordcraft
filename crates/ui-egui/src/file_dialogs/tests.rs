@@ -1750,3 +1750,35 @@ fn style_guide_save_uses_a_separate_picker_and_stays_with_the_requesting_documen
     assert_eq!(std::fs::read(path).unwrap(), original);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn style_guide_folder_survives_a_restart_and_ignores_cancelled_picks() {
+    let dir = scratch("remember-style-guide");
+    let guides = dir.join("Guides");
+    std::fs::create_dir(&guides).unwrap();
+    let sheet = guides.join("Sample.wss");
+    let (mut a, files) = async_app();
+    a.session.path = Some(dir.join("First.docx"));
+    a.run("design.saveStyleGuide", json!({"path":sheet})).unwrap();
+    let open = |app: &mut WordApp| {
+        app.run("ui.dialog", json!({"name":"styleGuide"})).unwrap();
+    };
+    open(&mut a);
+    assert_eq!(request(&files, 0).directory.as_ref(), Some(&dir));
+    answer(&files, Some(&sheet.to_string_lossy()));
+    a.poll_file_dialog().unwrap().unwrap();
+    let (mut b, fresh) = async_app();
+    b.apply_prefs(serde_json::from_value(serde_json::to_value(a.prefs()).unwrap()).unwrap());
+    b.session.path = Some(dir.join("Second.docx"));
+    for index in 0..2 {
+        open(&mut b);
+        assert_eq!(request(&fresh, index).directory.as_ref(), Some(&guides));
+        answer(&fresh, None);
+        b.poll_file_dialog().unwrap().unwrap();
+    }
+    std::fs::remove_dir_all(&guides).unwrap();
+    open(&mut b);
+    assert_eq!(request(&fresh, 2).directory.as_ref(), Some(&dir));
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -60,7 +60,15 @@ fn pick(app: &mut WordApp, roles: Option<Vec<String>>) {
     } else {
         craft::host::PickRequest::open("styleGuide").title(tl!("Load Style Guide")).filter(tl!("Style guides"), GUIDE_EXTENSIONS)
     };
-    if let Some(folder) = app.session.path.as_deref().and_then(std::path::Path::parent) {
+    let last = app
+        .ui
+        .style_guide_folder
+        .as_deref()
+        .map(crate::prefs::expand_recent_path)
+        .filter(|path| wordcraft_engine::file_access::check_read(path).is_ok())
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute() && path.is_dir());
+    if let Some(folder) = last.as_deref().or_else(|| app.session.path.as_deref().and_then(std::path::Path::parent)) {
         request = request.directory(folder);
     }
     let _ = app.ask_file(request, AfterPick::StyleGuide { document: app.session.document_id(), roles });

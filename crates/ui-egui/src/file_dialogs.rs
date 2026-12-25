@@ -507,6 +507,7 @@ impl WordApp {
                     self.status(error.clone());
                     return Err(error);
                 }
+                let selected_folder = std::path::Path::new(&path).parent().and_then(std::path::Path::to_str).map(crate::prefs::contract_recent_path);
                 if let Some(roles) = roles {
                     let path = if std::path::Path::new(&path).extension().is_none() {
                         let suggested = format!("{path}.wss");
@@ -522,6 +523,7 @@ impl WordApp {
                     };
                     let result = self.run("design.saveStyleGuide", json!({"path":path,"roles":roles}));
                     if let Ok(saved) = &result {
+                        self.ui.style_guide_folder = selected_folder;
                         let message = if saved["omittedParagraphProperties"].as_array().is_some_and(|items| !items.is_empty()) {
                             tl!("Saved the style guide. Automatic spacing and character-based indents cannot be exported.")
                         } else {
@@ -533,6 +535,7 @@ impl WordApp {
                     result
                 } else {
                     crate::dialogs::style_guide::preview_path(self, &path, None)?;
+                    self.ui.style_guide_folder = selected_folder;
                     Ok(json!({"dialog": "styleGuide"}))
                 }
             }

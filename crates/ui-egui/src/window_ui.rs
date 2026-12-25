@@ -261,6 +261,7 @@ impl WordApp {
             quick_access_toolbar: _,
             recent: _,
             recent_symbols: _,
+            style_guide_folder: _,
             date_time_format: _,
             date_time_language: _,
             date_time_update: _,

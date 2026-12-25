@@ -41,6 +41,8 @@ pub struct Prefs {
     /// Ribbon › Quick Access Toolbar) brings it back. Kept between runs.
     pub quick_access_toolbar: bool,
     pub recent: Vec<String>,
+    /// Last successful style-guide pick, independent of document Open and Save.
+    pub style_guide_folder: Option<String>,
     /// Symbols inserted from the Symbol dialog, most recent first (#321).
     pub recent_symbols: Vec<dialogs_insert::RecentSymbol>,
     /// Saved choices in Insert > Date & Time: format picture.
@@ -206,6 +208,7 @@ impl Default for Prefs {
             ribbon_collapsed: false,
             quick_access_toolbar: true,
             recent: Vec::new(),
+            style_guide_folder: None,
             recent_symbols: Vec::new(),
             date_time_format: String::new(),
             date_time_language: String::new(),
