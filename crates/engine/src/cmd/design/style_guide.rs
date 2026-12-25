@@ -3,7 +3,7 @@
 mod paragraph;
 pub use craft_style_guide::{Alignment, LineSpacing, Paragraph};
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,8 @@ pub struct GuidePreview {
     pub plan: GuidePlan,
     pub accents: Vec<Rgb>,
     pub sizes: Vec<PlannedSize>,
+    #[serde(default)]
+    pub font_checks: Vec<GuideFontCheck>,
     pub substitutions: Vec<(String, String)>,
     pub changes: bool,
     #[serde(default)]
@@ -82,11 +84,33 @@ impl GuideSelection {
     }
 }
 
-#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FontRole {
     Major,
     Minor,
+}
+
+/// Selected uses of one requested family. Only a selected theme brings
+/// sourcing advice from the guide. Explicit faces keep their own names.
+#[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuideFontCheck {
+    pub family: String,
+    pub shown_as: Option<String>,
+    pub theme_roles: Vec<FontRole>,
+    pub roles: Vec<String>,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GuideFontSource {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publisher_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install_notes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<String>,
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
@@ -105,6 +129,8 @@ pub struct GuidePlan {
     pub name: String,
     pub heading_font: String,
     pub body_font: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub font_sources: BTreeMap<FontRole, GuideFontSource>,
     pub colors: [Rgb; 12],
     pub styles: Vec<GuideStyle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -222,6 +248,7 @@ impl GuidePlan {
             }
         }
         if !choice.fonts {
+            self.font_sources.clear();
             self.heading_font.clone_from(&settings.major_font);
             self.body_font.clone_from(&settings.minor_font);
             for row in &mut self.styles {
@@ -460,10 +487,50 @@ fn from_guide(s: &Session, guide: craft_style_guide::Guide) -> Result<GuidePlan,
         });
     }
     styles.sort_by_key(|row| ROLES.iter().position(|(name, _, _)| *name == row.role).unwrap_or(ROLES.len()));
-    Ok(GuidePlan { name: guide.name, heading_font, body_font, colors, styles, selection: None })
+    let font_sources = guide
+        .font_sources
+        .into_iter()
+        .map(|(role, src)| {
+            let role = match role {
+                craft_style_guide::ThemeFont::Major => FontRole::Major,
+                craft_style_guide::ThemeFont::Minor => FontRole::Minor,
+            };
+            (role, GuideFontSource { publisher_url: src.publisher_url, install_notes: src.install_notes, fallback: src.fallback })
+        })
+        .collect();
+    Ok(GuidePlan { name: guide.name, heading_font, body_font, font_sources, colors, styles, selection: None })
 }
 
 impl GuidePlan {
+    fn font_checks(&self, s: &Session) -> Vec<GuideFontCheck> {
+        let mut checks = Vec::<GuideFontCheck>::new();
+        let mut record = |font: &str, theme: Option<FontRole>, role: Option<&str>| {
+            if font.trim().is_empty() {
+                return;
+            }
+            let check = match checks.iter_mut().find(|c| c.family == font) {
+                Some(found) => found,
+                None => {
+                    checks.push(GuideFontCheck { family: font.to_owned(), shown_as: crate::cmd::font::shown_as(&s.doc, font), ..Default::default() });
+                    let Some(last) = checks.last_mut() else { return };
+                    last
+                }
+            };
+            check.theme_roles.extend(theme);
+            check.roles.extend(role.map(str::to_owned));
+        };
+        if self.fonts() {
+            record(&self.heading_font, Some(FontRole::Major), None);
+            record(&self.body_font, Some(FontRole::Minor), None);
+        }
+        for row in self.styles.iter().filter(|r| self.includes(r) && r.style_id.is_some()) {
+            if let Some(family) = &row.font {
+                record(family, None, Some(&row.role));
+            }
+        }
+        checks
+    }
+
     /// Recompute from the original preview, without reopening the source file.
     pub fn preview(&self, s: &Session, selection: Option<GuideSelection>) -> Result<GuidePreview, CmdError> {
         let mut plan = self.clone();
@@ -490,15 +557,8 @@ impl GuidePlan {
                 }
             }
         }
-        let mut substitutions = Vec::new();
-        let mut checked = HashSet::new();
-        for font in plan.styles.iter().filter(|row| plan.includes(row) && row.style_id.is_some()).filter_map(|row| row.font.as_ref()) {
-            if checked.insert(font)
-                && let Some(actual) = crate::cmd::font::shown_as(&s.doc, font)
-            {
-                substitutions.push((font.clone(), actual));
-            }
-        }
+        let font_checks = plan.font_checks(s);
+        let substitutions = font_checks.iter().filter_map(|c| Some((c.family.clone(), c.shown_as.clone()?))).collect();
         // Keep the size-only preview for existing callers of design.readStyleGuide.
         let sizes: Vec<_> = plan
             .styles
@@ -510,7 +570,7 @@ impl GuidePlan {
             })
             .collect();
         let sizes = plan_sizes(s, &json!({"styles": sizes}))?;
-        Ok(GuidePreview { accents: plan.colors[4..10].to_vec(), plan, sizes, changes, substitutions, affected })
+        Ok(GuidePreview { accents: plan.colors[4..10].to_vec(), plan, sizes, changes, font_checks, substitutions, affected })
     }
 }
 

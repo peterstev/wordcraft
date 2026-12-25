@@ -18,7 +18,7 @@ use egui::Ui;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wordcraft_engine::cmd::design::style_guide::{
-    Alignment, GUIDE_EXTENSIONS, GuidePlan, GuidePreview, GuideSelection, GuideStyle, LineSpacing, Paragraph,
+    Alignment, FontRole, GUIDE_EXTENSIONS, GuidePlan, GuidePreview, GuideSelection, GuideStyle, LineSpacing, Paragraph,
 };
 
 use super::host::{Asks, Filed, WordForm, open_form};
@@ -202,6 +202,55 @@ impl StyleGuideForm {
         });
     }
 
+    fn font_summary(&self) -> String {
+        match self.guide.substitutions.len() {
+            0 => tl!("All requested fonts available").to_owned(),
+            1 => tl!("1 missing font").to_owned(),
+            n => crate::i18n::fmt(tl!("{count} missing fonts"), &[("count", &n.to_string())]),
+        }
+    }
+
+    fn fonts(&mut self, ui: &mut Ui) {
+        if self.guide.font_checks.is_empty() {
+            return;
+        }
+        Divider::horizontal().show(ui);
+        Text::new(self.font_summary()).role(TypeRole::BodyStrong).show(ui);
+        for check in &self.guide.font_checks {
+            let font = &check.family;
+            let key = format!("font-{font}");
+            Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                disclosure(ui, &mut self.expanded, &key, font);
+                let message = match &check.shown_as {
+                    Some(substitute) => crate::i18n::fmt(tl!("{font} · shown as {substitute}"), &[("font", font), ("substitute", substitute)]),
+                    None => crate::i18n::fmt(tl!("{font} · available"), &[("font", font)]),
+                };
+                Text::new(message).show(ui);
+            });
+            if self.expanded.contains(&key) {
+                Stack::new().pad(Pad::Regular).gap(Gap::Tight).show(ui, |ui, _| {
+                    let mut uses: Vec<_> = check
+                        .theme_roles
+                        .iter()
+                        .map(|role| match role {
+                            FontRole::Major => tl!("Theme headings"),
+                            FontRole::Minor => tl!("Theme body"),
+                        })
+                        .collect();
+                    uses.extend(check.roles.iter().map(|key| role_name(key)));
+                    Text::new(uses.join(", ")).show(ui);
+                    for role in &check.theme_roles {
+                        if let Some(source) = self.guide.plan.font_sources.get(role)
+                            && let Some(fallback) = &source.fallback
+                        {
+                            Text::new(crate::i18n::fmt(tl!("Suggested by the guide · {font}"), &[("font", fallback)])).show(ui);
+                        }
+                    }
+                });
+            }
+        }
+    }
+
     fn warnings(&mut self, ui: &mut Ui) {
         for row in self.source.styles.iter().filter(|r| r.style_id.is_none()) {
             Checkbox::new(Bind::given(false))
@@ -212,13 +261,7 @@ impl StyleGuideForm {
         if self.save {
             return;
         }
-        for (font, substitute) in &self.guide.substitutions {
-            Text::new(crate::i18n::fmt(
-                tl!("{font} is unavailable. WordCraft will display {substitute}."),
-                &[("font", font), ("substitute", substitute)],
-            ))
-            .show(ui);
-        }
+        self.fonts(ui);
         if !self.guide.affected.is_empty() {
             let count = self.guide.affected.len();
             let label = if count == 1 {
@@ -324,7 +367,12 @@ impl WordForm for StyleGuideForm {
                     }
                 }
             }
-            crate::announce::say(app, self.error.clone().unwrap_or_else(|| self.selected_count()));
+            let summary = if self.save || self.guide.font_checks.is_empty() {
+                self.selected_count()
+            } else {
+                format!("{} · {}", self.selected_count(), self.font_summary())
+            };
+            crate::announce::say(app, self.error.clone().unwrap_or(summary));
         } else if matches!(filed, Filed::Ok) && outcome.is_ok() {
             if self.save {
                 pick(app, Some(self.selection.roles.clone()));

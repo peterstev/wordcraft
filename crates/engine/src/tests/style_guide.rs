@@ -546,3 +546,36 @@ fn style_guide_theme_components_can_be_chosen_independently() {
     assert_eq!(body.chr.font.as_deref(), Some("Arial"));
     assert_eq!(body.chr.color, Some(wordcraft_doc::TextColor::Rgb(wordcraft_doc::Rgb(0x87, 0x9a, 0xbc))));
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn guide_checks_only_requested_fonts_and_keeps_advice_with_its_theme() {
+    let mut s = Session::new(Document::new());
+    let before = s.doc.clone();
+    let path = std::env::temp_dir().join(format!("guide-fonts-{}.wss", std::process::id()));
+    let mut guide = print_guide();
+    guide["theme"]["fonts"] = json!({"major":"Absent Summit", "minor":"Absent Valley"});
+    guide["fontSources"] = json!({"minor":{"fallback":"Suggested", "installNotes":"Ask the designer."}});
+    guide["styles"]["bodyText"] = json!({"font":{"themeRole":"minor","faceName":"Absent Explicit"}});
+    std::fs::write(&path, guide.to_string()).unwrap();
+    let mut preview = |choice| s.run("design.readStyleGuide", &json!({"path":path,"selection":choice})).unwrap();
+    let theme = preview(json!({"roles":[],"fonts":true}));
+    assert_eq!(theme["substitutions"].as_array().unwrap().len(), 2);
+    assert_eq!(theme["fontSources"], guide["fontSources"]);
+    assert!(
+        theme["fontChecks"].as_array().unwrap().iter().all(|c| c["roles"] == json!([]) && c["shownAs"].is_string() && c["shownAs"] != "Suggested")
+    );
+    let mixed = preview(json!({"roles":["title","bodyText"],"fonts":true}));
+    assert_eq!(mixed["fontChecks"].as_array().unwrap().len(), 3);
+    assert_eq!(mixed["fontChecks"][0]["roles"], json!(["title"]));
+    let explicit = preview(json!({"roles":["bodyText"]}));
+    assert_eq!(explicit["fontChecks"][0]["family"], "Absent Explicit");
+    assert_eq!(explicit["fontChecks"][0]["themeRoles"], json!([]));
+    assert!(explicit.get("fontSources").is_none());
+    let inherited = preview(json!({"roles":["title"]}));
+    assert_eq!(inherited["fontChecks"][0]["family"], before.settings.major_font);
+    assert_eq!(preview(json!({"roles":[],"colors":true}))["fontChecks"], json!([]));
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(s.doc, before);
+    assert!(!s.dirty);
+}
