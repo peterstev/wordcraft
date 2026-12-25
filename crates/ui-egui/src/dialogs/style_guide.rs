@@ -3,16 +3,19 @@
 use std::collections::BTreeSet;
 
 use craft::behavior::Mixed;
+use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Gap, LeastWidth, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Gap, LeastWidth, Pad, Politeness, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::controls::disclosure::Disclosure;
-use craft::ui::dialog::DialogId;
+use craft::ui::dialog::{DialogId, dialog_id};
 use craft::ui::display::{Divider, Icon, Text};
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::patterns::form_dialogs::FormCx;
+use craft::ui::notices::{Notice, NoticeLayout};
+use craft::ui::patterns::form_dialogs::{FormButtons, FormCx};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Label;
+use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::style::TypeRole;
 use egui::Ui;
 use serde::{Deserialize, Serialize};
@@ -231,14 +234,57 @@ impl StyleGuideForm {
         }
     }
 
-    fn fonts(&mut self, ui: &mut Ui, asks: &mut Vec<Asks>) {
+    fn missing(&self) -> bool {
+        !self.save && !self.guide.substitutions.is_empty()
+    }
+
+    fn check_target(&self, app: &WordApp) -> Result<(), Label> {
+        if app.has_document() && self.document == app.session.document_id() && self.enabled() {
+            Ok(())
+        } else {
+            Err(tl!("The document or selection changed. Review the guide again.").into())
+        }
+    }
+
+    fn font_notice(&self, ui: &mut Ui) {
+        let missing = &self.guide.substitutions;
+        let mut names = missing.iter().take(3).map(|(family, _)| family.as_str()).collect::<Vec<_>>().join(", ");
+        if missing.len() > 3 {
+            names = crate::i18n::fmt(tl!("{names} and {count} more"), &[("names", &names), ("count", &(missing.len() - 3).to_string())]);
+        }
+        Notice::new(Tone::Warn, names).title(self.font_summary()).layout(NoticeLayout::Bar).announce(Politeness::Polite).show(ui);
+    }
+
+    fn review_fonts(&mut self, ui: &mut Ui, asks: &mut Vec<Asks>) {
+        Stack::new().least_width(LeastWidth::Line).gap(Gap::Stack).pad(Pad::Regular).show(ui, |ui, _| {
+            if self.missing() {
+                Notice::new(Tone::Warn, tl!("Load the original fonts or apply the guide with the substitutes below. Line breaks may change."))
+                    .title(self.font_summary())
+                    .announce(Politeness::Polite)
+                    .show(ui);
+            } else {
+                Notice::new(Tone::Good, tl!("All requested font families are available.")).announce(Politeness::Polite).show(ui);
+            }
+            self.fonts(ui, asks, true);
+            if let Some(error) = &self.error {
+                Notice::new(Tone::Bad, error.clone()).show(ui);
+            } else if self.missing() {
+                Text::new(tl!("The document keeps the original font names.")).show(ui);
+            }
+        });
+    }
+
+    fn fonts(&mut self, ui: &mut Ui, asks: &mut Vec<Asks>, review: bool) {
         if self.guide.font_checks.is_empty() {
             return;
         }
         Divider::horizontal().show(ui);
         Row::new().gap(Gap::Item).show(ui, |ui, _| {
-            Text::new(self.font_summary()).role(TypeRole::BodyStrong).show(ui);
-            if Button::new(tl!("Add Font…")).show(ui).clicked() {
+            if !review {
+                Text::new(self.font_summary()).role(TypeRole::BodyStrong).show(ui);
+            }
+            let load = if review { tl!("Load Fonts…") } else { tl!("Add Font…") };
+            if Button::new(load).show(ui).clicked() {
                 asks.push(Asks::Run("font.add".into(), json!({})));
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -250,6 +296,9 @@ impl StyleGuideForm {
             Text::new(note.clone()).show(ui);
         }
         for check in &self.guide.font_checks {
+            if review && self.missing() && check.shown_as.is_none() && check.simulated_bold.is_empty() {
+                continue;
+            }
             let font = &check.family;
             let key = format!("font-{font}");
             Row::new().gap(Gap::Item).show(ui, |ui, _| {
@@ -313,7 +362,7 @@ impl StyleGuideForm {
                         ))
                         .show(ui);
                     } else if !linked && (check.shown_as.is_some() || !check.simulated_bold.is_empty()) {
-                        Text::new(tl!("Ask the designer for a licensed font file, then choose Add Font.")).show(ui);
+                        Text::new(tl!("Ask the designer for a licensed font file.")).show(ui);
                     }
                 });
             }
@@ -375,7 +424,7 @@ impl StyleGuideForm {
             }
             return;
         }
-        self.fonts(ui, asks);
+        self.fonts(ui, asks, false);
         if !self.guide.affected.is_empty() {
             let count = self.guide.affected.len();
             let label = if count == 1 {
@@ -399,6 +448,53 @@ impl StyleGuideForm {
     }
 }
 
+// A separate form keeps the host from replacing the selection dialog when
+// opening the review. Back, Escape and a cancelled picker never apply the guide.
+#[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
+struct FontReview(StyleGuideForm);
+
+impl WordForm for FontReview {
+    fn key(&self) -> &'static str {
+        "styleGuideFonts"
+    }
+
+    fn title(&self) -> Label {
+        tl!("Review Fonts").into()
+    }
+
+    fn ok_label(&self) -> Option<Label> {
+        Some(if self.0.missing() { tl!("Use Substitutions").into() } else { tl!("Apply Style Guide").into() })
+    }
+
+    fn cancel_label(&self) -> Option<Label> {
+        Some(tl!("Back").into())
+    }
+
+    fn body(&mut self, ui: &mut Ui, _cx: &mut FormCx<'_, '_>, asks: &mut Vec<Asks>) -> bool {
+        self.0.review_fonts(ui, asks);
+        self.0.enabled()
+    }
+
+    fn prepare_mut(&mut self, app: &mut WordApp) {
+        self.0.prepare_mut(app);
+    }
+
+    fn check(&self, app: &WordApp) -> Result<(), Label> {
+        self.0.check_target(app)
+    }
+
+    fn commands(&self) -> Vec<(String, Value)> {
+        self.0.commands()
+    }
+
+    fn applied(&mut self, app: &mut WordApp, filed: Filed, outcome: Result<&[Value], &str>) {
+        self.0.applied(app, filed, outcome);
+        if filed == Filed::Ok && outcome.is_ok() {
+            app.dialog_host.close_by_id(dialog_id(self.0.key()));
+        }
+    }
+}
+
 impl WordForm for StyleGuideForm {
     fn key(&self) -> &'static str {
         if self.save { "saveStyleGuide" } else { "styleGuide" }
@@ -412,6 +508,22 @@ impl WordForm for StyleGuideForm {
         Some(if self.save { tl!("Save…").into() } else { tl!("Apply Style Guide").into() })
     }
 
+    fn buttons(&self) -> FormButtons {
+        if self.missing() { FormButtons::Close } else { FormButtons::OkCancel }
+    }
+
+    fn cancel_label(&self) -> Option<Label> {
+        self.missing().then(|| tl!("Cancel").into())
+    }
+
+    fn extra_buttons(&self) -> Vec<FooterButton> {
+        if self.missing() {
+            vec![FooterButton::new(tl!("Review Fonts…"), DialogRole::Accept).enabled(self.enabled()).stays_open(true)]
+        } else {
+            Vec::new()
+        }
+    }
+
     fn collection_body(&self) -> bool {
         true
     }
@@ -419,6 +531,9 @@ impl WordForm for StyleGuideForm {
     fn body(&mut self, ui: &mut Ui, _cx: &mut FormCx<'_, '_>, asks: &mut Vec<Asks>) -> bool {
         Stack::new().least_width(LeastWidth::Line).gap(Gap::Stack).pad(Pad::Regular).show(ui, |ui, _| {
             Text::new(self.source.name.clone()).role(TypeRole::Heading).show(ui);
+            if self.missing() {
+                self.font_notice(ui);
+            }
             if self.source.styles.iter().all(|r| r.style_id.is_none()) {
                 Text::new(tl!("No styles in this guide match the document.")).show(ui);
                 self.warnings(ui, asks);
@@ -461,11 +576,11 @@ impl WordForm for StyleGuideForm {
     }
 
     fn check(&self, app: &WordApp) -> Result<(), Label> {
-        if app.has_document() && self.document == app.session.document_id() && self.enabled() {
-            Ok(())
-        } else {
-            Err(tl!("The document or selection changed. Review the guide again.").into())
+        self.check_target(app)?;
+        if self.missing() {
+            return Err(tl!("Review the missing fonts before applying the guide.").into());
         }
+        Ok(())
     }
 
     fn commands(&self) -> Vec<(String, Value)> {
@@ -481,7 +596,16 @@ impl WordForm for StyleGuideForm {
     }
 
     fn applied(&mut self, app: &mut WordApp, filed: Filed, outcome: Result<&[Value], &str>) {
-        if let Filed::Act(action) = filed {
+        if let Filed::Extra(0) = filed
+            && self.missing()
+            && self.enabled()
+            && self.document == app.session.document_id()
+        {
+            // The picker and Back leave the selection and disclosure state in the parent.
+            let mut review = self.clone();
+            review.refresh_note = None;
+            open_form(app, Some(dialog_id(self.key())), FontReview(review));
+        } else if let Filed::Act(action) = filed {
             if action == 1
                 && let Err(error) = app.run("font.refresh", json!({}))
             {

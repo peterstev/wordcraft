@@ -3997,3 +3997,112 @@ fn style_guide_rechecks_a_new_font_in_place_and_cancels_without_editing() {
     assert_eq!(h.state().session.doc, before);
     assert_eq!(h.state().session.undo_depth(), depth);
 }
+
+/// Reviewing substitutions is not an edit. Only the explicit choice applies the
+/// selected guide, preserving requested family names and one undo step.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn style_guide_missing_fonts_wait_for_a_choice_and_keep_the_requested_family() {
+    const FAMILY: &str = "WordCraft Missing Guide Family 53";
+    let mut h = app_harness(app_with("Keep this text"));
+    h.run_steps(2);
+    let before = h.state().session.doc.clone();
+    let depth = h.state().session.undo_depth();
+    let path = std::env::temp_dir().join(format!("guide-substitute-{}.wss", std::process::id()));
+    h.state_mut().run("design.saveStyleGuide", json!({"path":path})).unwrap();
+    let mut guide: Json = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    guide["theme"]["fonts"] = json!({"major":FAMILY,"minor":FAMILY});
+    guide["styles"] = json!({"normal":{"font":{"themeRole":"minor"}}});
+    std::fs::write(&path, guide.to_string()).unwrap();
+    open_named(&mut h, "styleGuide", json!({"path":path}));
+    std::fs::remove_file(path).unwrap();
+    press(&mut h, "Clear");
+    press(&mut h, "Theme details");
+    h.get_by_label("Color palette").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Review Fonts…").is_none());
+    h.get_by_label("Theme fonts").click();
+    h.run_steps(3);
+    let selected = fields_of(h.state(), "styleGuide")["selection"].clone();
+    let notice = format!("1 missing font, {FAMILY}");
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Status, &notice).is_some());
+    h.get_by_label("Review Fonts…").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Space);
+    h.run_steps(4);
+    assert!(is_open(h.state(), "styleGuideFonts"));
+    assert!(h.get_by_label("Use Substitutions").is_focused());
+    assert_eq!(h.state().session.doc, before);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert_eq!(fields_of(h.state(), "styleGuide")["selection"], selected);
+    assert!(h.get_by_label("Review Fonts…").is_focused());
+    assert_eq!(h.state().session.undo_depth(), depth);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(is_open(h.state(), "styleGuideFonts"));
+    press(&mut h, "Use Substitutions");
+    h.run_steps(3);
+    assert!(!is_open(h.state(), "styleGuide"));
+    assert!(!is_open(h.state(), "styleGuideFonts"));
+    assert_eq!(h.state().session.undo_depth(), depth + 1);
+    assert_eq!(h.state().session.doc.settings.minor_font, FAMILY);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.state().session.doc, before);
+}
+
+/// Cancelling the local picker must keep the review open. A successful pick
+/// updates both forms without applying anything or discarding the selection.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn style_guide_loading_a_font_refreshes_the_review_and_the_original_selection() {
+    use craft::host::{AppInfo, Host, Picked, ScriptedFiles};
+    use std::sync::Arc;
+    const FAMILY: &str = "Test Family 54";
+    let files = Arc::new(ScriptedFiles::held());
+    let host = Host::builder(AppInfo { id: "wordcraft-test", name: "WordCraft-test", version: "0" }).files(files.clone()).build();
+    let mut h = app_harness(app_with("Original text").with_host(Arc::new(host)));
+    h.run_steps(3);
+    let before = h.state().session.doc.clone();
+    let dir = std::env::temp_dir().join(format!("guide-load-font-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("Example.wss");
+    let file = dir.join("TestFamily54-Regular.ttf");
+    std::fs::write(&file, wordcraft_engine::cmd::insert::base64_decode(&temporary_font(FAMILY)).unwrap()).unwrap();
+    h.state_mut().run("design.saveStyleGuide", json!({"path":path})).unwrap();
+    let mut guide: Json = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    guide["theme"]["fonts"] = json!({"major":FAMILY,"minor":FAMILY});
+    guide["styles"] = json!({"normal":{"font":{"themeRole":"minor"}}});
+    std::fs::write(&path, guide.to_string()).unwrap();
+    open_named(&mut h, "styleGuide", json!({"path":path}));
+    std::fs::remove_file(path).unwrap();
+    h.get_by_label("Paragraph styles").click();
+    h.run_steps(3);
+    let selected = fields_of(h.state(), "styleGuide")["selection"].clone();
+    press(&mut h, "Review Fonts…");
+    h.get_by_label("Load Fonts…").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Space);
+    h.run_steps(3);
+    assert_eq!(files.requests().last().unwrap().purpose, "font");
+    files.answer(Picked::Cancelled).unwrap();
+    h.run_steps(3);
+    assert!(h.get_by_label("Load Fonts…").is_focused());
+    assert!(h.query_by_label("Use Substitutions").is_some());
+    h.key_press(egui::Key::Space);
+    h.run_steps(3);
+    files.answer(Picked::Paths(vec![file.clone()])).unwrap();
+    h.run_steps(5);
+    std::fs::remove_file(file).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    assert!(is_open(h.state(), "styleGuideFonts"));
+    assert!(h.query_by_label("Use Substitutions").is_none());
+    press(&mut h, "Back");
+    assert_eq!(fields_of(h.state(), "styleGuide")["selection"], selected);
+    assert!(h.query_by_label("Review Fonts…").is_none());
+    assert!(h.query_by_label("Test Family 54 · available").is_some());
+    assert_eq!(h.state().session.doc, before);
+    press(&mut h, "Apply Style Guide");
+    assert_eq!(h.state().session.doc.settings.major_font, FAMILY);
+    h.state_mut().run("font.remove", json!({"family":FAMILY})).unwrap();
+}
