@@ -9,6 +9,7 @@ use wordcraft_engine::cmd::design::style_guide::GuideFontCheck;
 use wordcraft_fonts::FontDb;
 
 mod acquire;
+mod sources;
 pub(crate) use acquire::picked_font;
 
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -30,7 +31,8 @@ pub(super) struct FontReview {
     replacements: BTreeMap<String, String>,
     editing: Option<Option<String>>,
     target: String,
-    get: bool,
+    #[serde(skip)]
+    downloaded: BTreeSet<String>,
     mac: bool,
     #[serde(skip)]
     file: Option<String>,
@@ -83,14 +85,6 @@ impl FontReview {
     fn recommended<'a>(&'a self, check: &GuideFontCheck) -> Option<&'a str> {
         check.theme_roles.iter().find_map(|r| self.base.guide.plan.font_sources.get(r)?.alternative_for(&check.family))
     }
-    fn begin(&mut self, name: String, get: bool) {
-        self.stage = Stage::Add;
-        self.target = name;
-        self.file = None;
-        self.get = get;
-        self.mac = false;
-        self.clear_feedback();
-    }
     fn clear_feedback(&mut self) {
         self.problem = None;
         self.notice = None;
@@ -104,7 +98,7 @@ impl FontReview {
             Stage::Font => {
                 self.current().is_some_and(|c| self.replacements.get(&c.family).is_none_or(|v| !v.is_empty() && FontDb::global().has_family(v)))
             }
-            Stage::Add => self.file.is_some() || self.get && acquire::listed(&self.target),
+            Stage::Add => self.file.is_some() || self.downloaded.contains(&self.target),
             Stage::Book => true,
             Stage::Summary => {
                 self.replacements.values().all(|font| !font.is_empty() && FontDb::global().has_family(font))
@@ -127,10 +121,8 @@ impl FontReview {
             Stage::Font if self.index + 1 < self.families.len() && self.editing.is_none() => tl!("Next"),
             Stage::Font => tl!("Review Changes"),
             Stage::Add if self.job.is_some() => tl!("Downloading…"),
-            Stage::Add if self.file.is_none() && self.get && self.mac => tl!("Download and Open Font Book…"),
-            Stage::Add if self.file.is_none() && self.get => tl!("Download and Add to WordCraft"),
             Stage::Add if self.mac => tl!("Open Font Book…"),
-            Stage::Add => tl!("Add to WordCraft"),
+            Stage::Add => tl!("Install"),
             Stage::Book => tl!("Check Again"),
             Stage::Summary => tl!("Apply Style Guide"),
         }
@@ -193,9 +185,8 @@ impl FontReview {
         let label = if missing { tl!("{font} is missing") } else { tl!("{font} is available") };
         Text::new(named(label, name)).role(TypeRole::Heading).show(ui);
         Text::new(uses(&check)).show(ui);
-        if missing && Button::new(named(tl!("Add {font}…"), name)).show(ui).clicked() {
-            self.begin(name.clone(), false);
-            return;
+        if missing {
+            self.original_actions(ui, asks, &check);
         }
         Divider::horizontal().show(ui);
         let keep = match &check.shown_as {
@@ -229,29 +220,20 @@ impl FontReview {
         if missing && let Some(alt) = self.recommended(&check).map(str::to_owned) {
             Divider::horizontal().show(ui);
             let installed = FontDb::global().has_family(&alt);
-            let description =
-                if installed { tl!("Recommended alternative · {font} (already installed)") } else { tl!("Recommended alternative · {font}") };
-            Text::new(named(description, &alt)).role(TypeRole::BodyStrong).show(ui);
-            if !installed {
-                let listed = acquire::listed(&alt);
-                if Button::new(named(if listed { tl!("Get {font}…") } else { tl!("Add {font}…") }, &alt)).show(ui).clicked() {
-                    self.begin(alt, listed);
-                    return;
-                }
-            }
+            self.alternative_actions(ui, asks, &alt, installed);
         }
-        self.information(ui, &check, asks);
-    }
-    fn information(&mut self, ui: &mut Ui, check: &GuideFontCheck, asks: &mut Vec<Asks>) {
+        let details = self.has_details(&check);
         Row::new().gap(Gap::Item).show(ui, |ui, _| {
-            disclosure(ui, &mut self.info, "details", tl!("Font information"));
-            Text::new(tl!("Font information")).show(ui);
-            if Button::new(tl!("Refresh fonts")).show(ui).clicked() {
+            if Button::new(tl!("Refresh fonts")).tooltip(tl!("Check for fonts installed outside WordCraft.")).show(ui).clicked() {
                 asks.push(Asks::Act(1));
+            }
+            if details {
+                disclosure(ui, &mut self.info, "details", tl!("Guide notes"));
+                Text::new(tl!("Guide notes")).show(ui);
             }
         });
         if self.info.contains("details") {
-            self.base.font_info(ui, check);
+            self.base.font_info(ui, &check);
         }
     }
     fn show_add(&mut self, ui: &mut Ui, asks: &mut Vec<Asks>) {
@@ -260,31 +242,22 @@ impl FontReview {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(125));
             return;
         }
-        Text::new(self.target.clone()).role(TypeRole::Heading).show(ui);
-        if self.get {
-            Text::new(named(tl!("WordCraft will prefer {font} when the original font is missing."), &self.target)).show(ui);
-        } else {
+        if let Some(path) = &self.file {
             Row::new().gap(Gap::Item).show(ui, |ui, _| {
-                let file = self.file.as_deref().and_then(|p| std::path::Path::new(p).file_name()?.to_str());
-                Text::new(file.unwrap_or(tl!("Font file")).to_string()).show(ui);
-                if Button::new(if file.is_some() { tl!("Choose Another…") } else { tl!("Choose File…") }).show(ui).clicked() {
+                let file = std::path::Path::new(path).file_name().and_then(|p| p.to_str());
+                Text::new(file.unwrap_or(tl!("Font file")).to_owned()).show(ui);
+                if Button::new(tl!("Choose Another…")).show(ui).clicked() {
                     asks.push(Asks::Act(2));
                 }
             });
-            if let Some(check) = self.current().cloned().filter(|c| c.family == self.target) {
-                self.information(ui, &check, asks);
-            }
+        } else {
+            Text::new(named(tl!("{font} downloaded."), &self.target)).show(ui);
         }
-        Divider::horizontal().show(ui);
         #[cfg(target_os = "macos")]
-        {
-            Text::new(tl!("Where should the font be available?")).role(TypeRole::BodyStrong).show(ui);
-            radio(ui, tl!("Font availability"), &mut self.mac, tl!("WordCraft only"), tl!("All apps on this Mac"));
-            if self.mac {
-                Text::new(tl!("Finish installing in Font Book.")).show(ui);
-            }
-        }
-        Text::new(tl!("Added fonts stay available if you cancel the style guide.")).show(ui);
+        radio(ui, tl!("Font availability"), &mut self.mac, tl!("WordCraft only"), tl!("All apps on this Mac"));
+        #[cfg(not(target_os = "macos"))]
+        Text::new(tl!("WordCraft only")).show(ui);
+        Text::new(tl!("Canceling the guide keeps installed fonts.")).role(TypeRole::Caption).show(ui);
     }
     fn advance(&mut self, app: &mut WordApp) -> Result<(), String> {
         if !self.can_advance() {
@@ -338,8 +311,8 @@ impl WordForm for FontReview {
     fn title(&self) -> Label {
         match self.stage {
             Stage::Font => tl!("Review Fonts").into(),
-            Stage::Add if self.get => named(tl!("Get {font}"), &self.target).into(),
-            Stage::Add => named(tl!("Add {font}"), &self.target).into(),
+            Stage::Add if self.job.is_some() => named(tl!("Download {font}"), &self.target).into(),
+            Stage::Add => named(tl!("Install {font}"), &self.target).into(),
             Stage::Book => tl!("Finish in Font Book").into(),
             Stage::Summary => tl!("Review Changes").into(),
         }
@@ -379,7 +352,7 @@ impl WordForm for FontReview {
             if let Some(error) = self.problem.as_ref().or(self.base.error.as_ref()) {
                 Notice::new(Tone::Bad, error.clone()).announce(Politeness::Polite).show(ui);
             } else if let Some(note) = &self.notice {
-                Notice::new(Tone::Good, note.clone()).announce(Politeness::Polite).show(ui);
+                Notice::new(Tone::Info, note.clone()).announce(Politeness::Polite).show(ui);
             }
         });
         if stage != self.stage {
@@ -388,6 +361,9 @@ impl WordForm for FontReview {
         self.can_advance()
     }
     fn prepare_mut(&mut self, app: &mut WordApp) {
+        if self.base.font_generation != FontDb::global().generation() {
+            self.notice = None;
+        }
         self.base.prepare_mut(app);
         self.poll_job(app);
     }
@@ -429,8 +405,15 @@ impl WordForm for FontReview {
                 self.back();
                 Ok(())
             }
-            Filed::Act(1) => app.run("font.refresh", json!({})).map(|_| self.base.recheck(app, true)),
+            Filed::Act(1) => app.run("font.refresh", json!({})).map(|_| {
+                self.base.recheck(app, true);
+                self.notice = self.current().map(|c| {
+                    let label = if c.shown_as.is_some() { tl!("Fonts checked. {font} is still missing.") } else { tl!("{font} is available.") };
+                    named(label, &c.family)
+                });
+            }),
             Filed::Act(2) => self.choose(app),
+            Filed::Act(3) => self.start_download(),
             _ => Ok(()),
         };
         if let Err(error) = result {

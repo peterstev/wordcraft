@@ -269,7 +269,6 @@ impl StyleGuideForm {
             let names = check.simulated_bold.iter().map(|r| role_name(r)).collect::<Vec<_>>().join(", ");
             Text::new(crate::i18n::fmt(tl!("WordCraft will simulate bold for {styles}."), &[("styles", &names)])).show(ui);
         }
-        let mut linked = false;
         for role in &check.theme_roles {
             let Some(source) = self.guide.plan.font_sources.get(role) else { continue };
             if check.theme_roles.len() > 1 {
@@ -290,25 +289,6 @@ impl StyleGuideForm {
             if let Some(notes) = &source.install_notes {
                 Text::new(crate::i18n::fmt(tl!("Guide notes · {notes}"), &[("notes", notes)])).show(ui);
             }
-            if let Some(raw) = &source.publisher_url {
-                linked |= publisher_button(ui, raw, true);
-            }
-        }
-        if !linked && let Some(url) = &check.publisher_url {
-            if check.restricted {
-                Text::new(tl!("Check the publisher’s licence restrictions before use.")).show(ui);
-            }
-            linked = publisher_button(ui, url, false);
-        }
-        if !check.store_styles.is_empty() {
-            let styles = check.store_styles.iter().map(|s| if s == "Bold" { tl!("Bold") } else { tl!("Regular") }).collect::<Vec<_>>().join(", ");
-            Text::new(crate::i18n::fmt(
-                tl!("Find {font} in the launcher’s Fonts tab ({styles}). Make it available to all apps."),
-                &[("font", font), ("styles", &styles)],
-            ))
-            .show(ui);
-        } else if !linked && (check.shown_as.is_some() || !check.simulated_bold.is_empty()) {
-            Text::new(tl!("Ask the designer for a licensed font file.")).show(ui);
         }
     }
 
@@ -535,18 +515,6 @@ impl WordForm for StyleGuideForm {
             crate::announce::say(app, message.to_string());
         }
     }
-}
-
-fn publisher_button(ui: &mut Ui, raw: &str, from_guide: bool) -> bool {
-    let Some((host, url)) = publisher_link(raw) else {
-        Text::new(tl!("This link is unavailable. Ask the designer for a valid HTTPS address.")).show(ui);
-        return false;
-    };
-    let label = if from_guide { tl!("Open guide link · {host}") } else { tl!("Open publisher page · {host}") };
-    if Button::new(crate::i18n::fmt(label, &[("host", &host)])).tooltip(url.clone()).show(ui).clicked() {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-    }
-    true
 }
 
 fn disclosure(ui: &mut Ui, expanded: &mut BTreeSet<String>, key: &str, name: &str) {

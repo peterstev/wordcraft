@@ -3977,13 +3977,14 @@ fn style_guide_rechecks_a_new_font_in_place_and_cancels_without_editing() {
     h.run_steps(3);
     assert!(h.query_by_role_and_label(egui::accesskit::Role::Status, "1 missing font, Test Family 52").is_some());
     press(&mut h, "Review Fonts…");
-    press(&mut h, "Font information details");
+    press(&mut h, "Guide notes details");
     assert!(h.query_by_label("Test Family 52 is missing").is_some());
     assert!(h.query_by_label("This link is unavailable. Ask the designer for a valid HTTPS address.").is_some());
     let selected = fields_of(h.state(), "styleGuide")["selection"].clone();
     assert_eq!(selected, json!({"fonts":true,"roles":[],"colors":false}));
     press(&mut h, "Refresh fonts");
     assert!(h.query_by_label("Test Family 52 is missing").is_some());
+    assert!(h.query_by_label("Fonts checked. Test Family 52 is still missing.").is_some());
     h.state_mut().run("font.add", json!({"data":temporary_font(FAMILY),"name":"GuideTest-Regular.ttf"})).unwrap();
     h.run_steps(3);
     assert!(h.query_by_label("Test Family 52 is available").is_some());
@@ -4087,23 +4088,23 @@ fn style_guide_loading_a_font_refreshes_the_review_and_the_original_selection() 
     h.run_steps(3);
     let selected = fields_of(h.state(), "styleGuide")["selection"].clone();
     press(&mut h, "Review Fonts…");
-    press(&mut h, "Add Test Family 54…");
-    h.get_by_label("Choose File…").focus();
+    h.get_by_label("Install Test Family 54…").focus();
     h.run_steps(2);
     h.key_press(egui::Key::Space);
     h.run_steps(3);
     assert_eq!(files.requests().last().unwrap().purpose, "font");
     files.answer(Picked::Cancelled).unwrap();
     h.run_steps(3);
-    assert!(h.get_by_label("Choose File…").is_focused());
-    assert!(h.get_by_label("Add to WordCraft").accesskit_node().is_disabled());
+    assert!(h.get_by_label("Install Test Family 54…").is_focused());
+    assert!(h.query_by_label("Install").is_none());
+    assert!(!wordcraft_fonts::FontDb::global().has_family(FAMILY));
     h.key_press(egui::Key::Space);
     h.run_steps(3);
     let other = dir.join("Other.ttf");
     std::fs::write(&other, wordcraft_engine::cmd::insert::base64_decode(&temporary_font("Test Family 55")).unwrap()).unwrap();
     files.answer(Picked::Paths(vec![other.clone()])).unwrap();
     h.run_steps(5);
-    press(&mut h, "Add to WordCraft");
+    press(&mut h, "Install");
     assert!(h.query_by_label("This file does not contain Test Family 54. Choose another file.").is_some());
     assert!(!wordcraft_fonts::FontDb::global().has_family("Test Family 55"));
     assert_eq!(h.state().session.doc, before);
@@ -4112,7 +4113,7 @@ fn style_guide_loading_a_font_refreshes_the_review_and_the_original_selection() 
     files.answer(Picked::Paths(vec![file.clone()])).unwrap();
     h.run_steps(5);
     assert!(!wordcraft_fonts::FontDb::global().has_family(FAMILY));
-    press(&mut h, "Add to WordCraft");
+    press(&mut h, "Install");
     std::fs::remove_file(file).unwrap();
     std::fs::remove_dir(dir).unwrap();
     assert!(is_open(h.state(), "styleGuideFonts"));
@@ -4146,9 +4147,9 @@ fn style_guide_reviews_two_fonts_and_never_makes_a_substitute_permanent_by_defau
     std::fs::remove_file(path).unwrap();
     press(&mut h, "Review Fonts…");
     assert!(h.query_by_label("Absent Peak is missing").is_some());
-    assert!(h.query_by_label("Recommended alternative · Source Sans 3 (already installed)").is_some());
-    assert!(h.query_by_label("Get Source Sans 3…").is_none());
-    assert!(h.query_by_label("Add Source Sans 3…").is_none());
+    assert!(h.query_by_label("Open Source Alternative · Source Sans 3 (already installed)").is_some());
+    assert!(h.query_by_label("Download Source Sans 3").is_none());
+    assert!(h.query_by_label("Install Source Sans 3…").is_none());
     press(&mut h, "Use All Substitutes");
     assert!(h.query_by_label("In the document · Absent Peak").is_some());
     assert!(h.query_by_label("In the document · Absent Valley").is_some());
@@ -4213,9 +4214,9 @@ fn style_guide_no_alternative_or_a_self_reference_uses_the_regular_substitute() 
         let face = wordcraft_engine::cmd::font::shown_as(&before, name).unwrap();
         assert!(h.query_by_label(&format!("Use {face} for now")).is_some());
         assert!(h.query_by_label(&format!("Replace {name} with {face} permanently")).is_some());
-        assert!(h.query_by_label(&format!("Add {name}…")).is_some());
+        assert!(h.query_by_label(&format!("Install {name}…")).is_some());
         assert!(h.query_by_label("Recommended alternative · absent TRAIL").is_none());
-        assert!(h.query_by_label("Add absent TRAIL…").is_none());
+        assert!(h.query_by_label("Install absent TRAIL…").is_none());
         if name == "Absent Summit" {
             press(&mut h, "Next");
         }
@@ -4224,4 +4225,32 @@ fn style_guide_no_alternative_or_a_self_reference_uses_the_regular_substitute() 
     assert!(h.query_by_label("In the document · Absent Summit").is_some());
     assert!(h.query_by_label("In the document · Absent Trail").is_some());
     assert_eq!(h.state().session.doc, before);
+}
+
+#[test]
+fn style_guide_separates_information_pages_from_downloads_and_local_installation() {
+    let mut h = app_harness(app_with("Keep this text"));
+    h.run_steps(3);
+    let path = std::env::temp_dir().join(format!("guide-sources-{}.wss", std::process::id()));
+    h.state_mut().run("design.saveStyleGuide", json!({"path":path})).unwrap();
+    let mut guide: Json = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    guide["theme"]["fonts"] = json!({"major":"Missing Heights","minor":"Missing Lakes"});
+    guide["fontSources"] = json!({
+        "major":{"publisherUrl":"https://learn.microsoft.com/en-us/typography/font-list/calibri"},
+        "minor":{"publisherUrl":"https://example.invalid/fonts","fallback":"Unknown Family"}
+    });
+    guide["styles"] = json!({"heading1":{"font":{"themeRole":"major"}},"normal":{"font":{"themeRole":"minor"}}});
+    std::fs::write(&path, guide.to_string()).unwrap();
+    open_named(&mut h, "styleGuide", json!({"path":path}));
+    std::fs::remove_file(path).unwrap();
+    press(&mut h, "Review Fonts…");
+    assert!(h.query_by_label("Font information…").is_some());
+    assert!(h.get_by_label("Download Missing Heights").accesskit_node().is_disabled());
+    assert!(h.query_by_label("Install Missing Heights…").is_some());
+    press(&mut h, "Next");
+    assert!(h.query_by_label("Font source · example.invalid").is_some());
+    assert!(h.query_by_label("Download Missing Lakes…").is_some());
+    assert!(h.query_by_label("Install Missing Lakes…").is_some());
+    assert!(h.query_by_label("Recommended alternative · Unknown Family").is_some());
+    assert!(h.get_by_label("Download Unknown Family").accesskit_node().is_disabled());
 }
