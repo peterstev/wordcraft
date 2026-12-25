@@ -1141,16 +1141,7 @@ fn font_dialog_missing_font_note_updates_when_font_changes() {
 fn font_dialog_ok_keeps_the_font_when_fonts_change_while_it_is_open() {
     // A font named as the box shows the selection's font, so the box's name now goes to a font of its own.
     const SHOWN: &str = "Wcsong Shown 4";
-    let mut font = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/JetBrainsMono-Regular.ttf")).unwrap();
-    let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>();
-    for (from, to) in [(utf16("JetBrains Mono"), utf16(SHOWN)), (b"JetBrains Mono".to_vec(), SHOWN.as_bytes().to_vec())] {
-        let mut i = 0;
-        while let Some(at) = font[i..].windows(from.len()).position(|w| w == from) {
-            font[i + at..i + at + to.len()].copy_from_slice(&to);
-            i += at + to.len();
-        }
-    }
-    let data = wordcraft_engine::cmd::insert::base64_encode(&font);
+    let data = temporary_font(SHOWN);
     let mut app = app_with("Hello");
     let _ = app.run("select.all", json!({}));
     let _ = app.run("format.set", json!({"props": {"font": "SimSun", "fontCs": "SimSun"}}));
@@ -3946,4 +3937,61 @@ fn style_guide_clear_and_select_only_body_text_preserves_normal_and_theme() {
     assert_eq!(doc.styles.get("BodyText").unwrap().chr.size, Some(14.0));
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(h.state().session.doc, before);
+}
+
+// Reuse the attributed test face under a process-local name. No font is written to disk.
+fn temporary_font(family: &str) -> String {
+    assert_eq!(family.len(), "JetBrains Mono".len());
+    let mut font = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/JetBrainsMono-Regular.ttf")).unwrap();
+    let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>();
+    for (from, to) in [(utf16("JetBrains Mono"), utf16(family)), (b"JetBrains Mono".to_vec(), family.as_bytes().to_vec())] {
+        let mut i = 0;
+        while let Some(at) = font[i..].windows(from.len()).position(|w| w == from) {
+            font[i + at..i + at + to.len()].copy_from_slice(&to);
+            i += at + to.len();
+        }
+    }
+    wordcraft_engine::cmd::insert::base64_encode(&font)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn style_guide_rechecks_a_new_font_in_place_and_cancels_without_editing() {
+    const FAMILY: &str = "Test Family 52";
+    let mut h = app_harness(app_with("Original text"));
+    h.run_steps(2);
+    let before = h.state().session.doc.clone();
+    let depth = h.state().session.undo_depth();
+    let path = std::env::temp_dir().join(format!("guide-refresh-{}.wss", std::process::id()));
+    h.state_mut().run("design.saveStyleGuide", json!({"path":path})).unwrap();
+    let mut guide: Json = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    guide["theme"]["fonts"] = json!({"major":FAMILY,"minor":FAMILY});
+    guide["fontSources"] = json!({"major":{"installNotes":"Request the family.","publisherUrl":"file:///unavailable"}});
+    guide["styles"] = json!({"title":{"font":{"themeRole":"major","weight":700}}});
+    std::fs::write(&path, guide.to_string()).unwrap();
+    open_named(&mut h, "styleGuide", json!({"path":path}));
+    std::fs::remove_file(path).unwrap();
+    press(&mut h, "Clear");
+    press(&mut h, "Theme details");
+    h.get_by_label("Theme fonts").click();
+    h.run_steps(3);
+    press(&mut h, "Test Family 52 details");
+    assert!(h.query_by_label("1 missing font").is_some());
+    assert!(h.query_by_label("This link is unavailable. Ask the designer for a valid HTTPS address.").is_some());
+    let selected = fields_of(h.state(), "styleGuide")["selection"].clone();
+    assert_eq!(selected, json!({"fonts":true,"roles":[],"colors":false}));
+    press(&mut h, "Refresh fonts");
+    assert!(h.query_by_label("1 missing font").is_some());
+    h.state_mut().run("font.add", json!({"data":temporary_font(FAMILY),"name":"GuideTest-Regular.ttf"})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("Test Family 52 · available").is_some());
+    assert!(h.query_by_label("Guide notes · Request the family.").is_some());
+    assert_eq!(fields_of(h.state(), "styleGuide")["selection"], selected);
+    assert!(h.query_by_label("Theme fonts").is_some());
+    h.state_mut().run("font.remove", json!({"family":FAMILY})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("1 missing font").is_some());
+    press(&mut h, "Cancel");
+    assert_eq!(h.state().session.doc, before);
+    assert_eq!(h.state().session.undo_depth(), depth);
 }

@@ -76,7 +76,19 @@ fn show_guide(app: &mut WordApp, parent: Option<DialogId>, value: Value, save: b
     let selection = guide.plan.all();
     let source = guide.plan.clone();
     guide.plan.selection = Some(selection.clone());
-    Ok(open_form(app, parent, StyleGuideForm { guide, source, selection, save, document: app.session.document_id(), ..Default::default() }))
+    Ok(open_form(
+        app,
+        parent,
+        StyleGuideForm {
+            guide,
+            source,
+            selection,
+            save,
+            font_generation: wordcraft_fonts::FontDb::global().generation(),
+            document: app.session.document_id(),
+            ..Default::default()
+        },
+    ))
 }
 
 #[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
@@ -88,6 +100,10 @@ struct StyleGuideForm {
     save: bool,
     expanded: BTreeSet<String>,
     error: Option<String>,
+    #[serde(skip)]
+    font_generation: u64,
+    #[serde(skip)]
+    refresh_note: Option<String>,
 }
 
 impl StyleGuideForm {
@@ -217,10 +233,17 @@ impl StyleGuideForm {
         Divider::horizontal().show(ui);
         Row::new().gap(Gap::Item).show(ui, |ui, _| {
             Text::new(self.font_summary()).role(TypeRole::BodyStrong).show(ui);
-            if !self.guide.substitutions.is_empty() && Button::new(tl!("Add Font…")).show(ui).clicked() {
+            if Button::new(tl!("Add Font…")).show(ui).clicked() {
                 asks.push(Asks::Run("font.add".into(), json!({})));
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            if Button::new(tl!("Refresh fonts")).show(ui).clicked() {
+                asks.push(Asks::Act(1));
+            }
         });
+        if let Some(note) = &self.refresh_note {
+            Text::new(note.clone()).show(ui);
+        }
         for check in &self.guide.font_checks {
             let font = &check.family;
             let key = format!("font-{font}");
@@ -285,6 +308,32 @@ impl StyleGuideForm {
                 });
             }
         }
+    }
+
+    fn recheck(&mut self, app: &mut WordApp, refresh: bool) {
+        self.error = None;
+        self.refresh_note = None;
+        if self.save {
+            self.guide.plan.selection = Some(self.selection.clone());
+        } else {
+            self.font_generation = wordcraft_fonts::FontDb::global().generation();
+            match self.source.preview(&app.session, Some(self.selection.clone())) {
+                Ok(preview) => self.guide = preview,
+                Err(error) => {
+                    self.guide.plan.selection = Some(self.selection.clone());
+                    self.error = Some(error.to_string());
+                }
+            }
+        }
+        let summary = if self.save || self.guide.font_checks.is_empty() {
+            self.selected_count()
+        } else {
+            if refresh && !self.guide.substitutions.is_empty() {
+                self.refresh_note = Some(tl!("Some fonts are still missing. You can apply the guide with the substitutes shown.").to_owned());
+            }
+            format!("{} · {}", self.selected_count(), self.font_summary())
+        };
+        crate::announce::say(app, self.error.clone().unwrap_or(summary));
     }
 
     fn warnings(&mut self, ui: &mut Ui, asks: &mut Vec<Asks>) {
@@ -389,26 +438,24 @@ impl WordForm for StyleGuideForm {
         if self.save { Vec::new() } else { vec![("design.applyStyleGuide".into(), json!(self.guide.plan))] }
     }
 
+    fn prepare_mut(&mut self, app: &mut WordApp) {
+        // Add Font and other windows can change the font database during
+        // this dialog. Keep the original plan, selection and disclosure IDs.
+        if !self.save && self.document == app.session.document_id() && self.font_generation != wordcraft_fonts::FontDb::global().generation() {
+            self.recheck(app, true);
+        }
+    }
+
     fn applied(&mut self, app: &mut WordApp, filed: Filed, outcome: Result<&[Value], &str>) {
-        if matches!(filed, Filed::Act(_)) {
-            self.error = None;
-            if self.save {
-                self.guide.plan.selection = Some(self.selection.clone());
-            } else {
-                match self.source.preview(&app.session, Some(self.selection.clone())) {
-                    Ok(preview) => self.guide = preview,
-                    Err(error) => {
-                        self.guide.plan.selection = Some(self.selection.clone());
-                        self.error = Some(error.to_string());
-                    }
-                }
+        if let Filed::Act(action) = filed {
+            if action == 1
+                && let Err(error) = app.run("font.refresh", json!({}))
+            {
+                self.refresh_note = Some(error.clone());
+                crate::announce::say(app, error);
+                return;
             }
-            let summary = if self.save || self.guide.font_checks.is_empty() {
-                self.selected_count()
-            } else {
-                format!("{} · {}", self.selected_count(), self.font_summary())
-            };
-            crate::announce::say(app, self.error.clone().unwrap_or(summary));
+            self.recheck(app, action == 1);
         } else if matches!(filed, Filed::Ok) && outcome.is_ok() {
             if self.save {
                 pick(app, Some(self.selection.roles.clone()));

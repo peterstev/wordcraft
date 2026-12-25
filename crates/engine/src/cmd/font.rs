@@ -22,11 +22,28 @@ pub fn specs() -> Vec<CommandSpec> {
             .pure(),
         CommandSpec::new("font.list", "Added Fonts", "Home › Font", list).params(r#"{"all"?: bool (also every available family)}"#).pure(),
         CommandSpec::new("font.remove", "Remove Added Font", "Home › Font", remove).params(r#"{"family": string}"#).pure(),
+        #[cfg(not(target_arch = "wasm32"))]
+        CommandSpec::new("font.refresh", "Refresh fonts", "Home › Font", refresh)
+            .params(r#"{} — rescan installed fonts for layout and font pickers, then recheck the current document"#)
+            .pure(),
         CommandSpec::new("font.loadSystem", "Load System Installed Fonts…", "Home › Font", load_system).pure(),
         CommandSpec::new("font.missing", "Missing Fonts", "Status Bar", missing)
             .params(r#"{} → {"missing": [{"font": string, "shownAs": [string] (the families drawn instead), "metricCompatible": bool (its substitute measures like the font), "download"?: {"name": string, "publisher": string, "url": string, "restricted": bool (the publisher limits who may use it: check its licence terms)} (its publisher's download page, when it offers the font at no charge)}]} — the text the current view shows"#)
             .pure(),
     ]
+}
+
+/// An explicit refresh after installing a font in another app. No download,
+/// registration or document edit. Confined automation may not initiate a disk scan.
+#[cfg(not(target_arch = "wasm32"))]
+fn refresh(s: &mut Session, _: &Value) -> CmdResult {
+    if crate::file_access::current().is_some() {
+        return Err(CmdError::Failed("system font scanning is unavailable in confined automation".into()));
+    }
+    let faces = FontDb::global().load_system_fonts();
+    craft_font_catalog::app::rescan_now();
+    s.relayout();
+    Ok(json!({"systemFaces":faces}))
 }
 
 fn load_system(s: &mut Session, _v: &Value) -> CmdResult {
