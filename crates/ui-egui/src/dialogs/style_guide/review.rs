@@ -368,10 +368,21 @@ impl WordForm for FontReview {
         self.poll_job(app);
     }
     fn check(&self, app: &WordApp) -> Result<(), Label> {
-        if self.stage != Stage::Summary || !self.can_advance() || self.base.font_generation != FontDb::global().generation() {
+        self.base.check_target(app)?;
+        // A rescan in another window may land between drawing and filing
+        // the summary. Refuse a changed preview, even if all faces still
+        // exist, but do not invalidate a choice over unrelated new fonts.
+        let generation = FontDb::global().generation();
+        let current = self.base.font_generation == generation
+            || self
+                .base
+                .source
+                .preview(&app.session, Some(self.base.selection.clone()))
+                .is_ok_and(|preview| preview == self.base.guide && FontDb::global().generation() == generation);
+        if self.stage != Stage::Summary || !self.can_advance() || !current {
             return Err(tl!("Review the missing fonts before applying the guide.").into());
         }
-        self.base.check_target(app)
+        Ok(())
     }
     fn commands(&self) -> Vec<(String, Value)> {
         let mut plan = json!(&self.base.guide.plan);
@@ -425,5 +436,34 @@ impl WordForm for FontReview {
         } {
             crate::announce::say(app, message);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn style_guide_apply_rechecks_the_reviewed_fonts_after_an_unrelated_rescan() {
+        let mut app = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), crate::Services::default());
+        let exported = app.run("design.previewStyleGuideExport", json!({})).unwrap();
+        let mut source = serde_json::from_value::<GuidePreview>(exported).unwrap().plan;
+        source.heading_font = "Missing Review Face".to_owned();
+        let selection = source.all();
+        let guide = source.preview(&app.session, Some(selection.clone())).unwrap();
+        let mut review = FontReview::new(StyleGuideForm {
+            document: app.session.document_id(),
+            source,
+            selection,
+            guide,
+            // Simulate a rescan between drawing the summary and filing it.
+            font_generation: FontDb::global().generation().wrapping_sub(1),
+            ..Default::default()
+        });
+        review.stage = Stage::Summary;
+        assert!(review.check(&app).is_ok());
+        let face = review.base.guide.font_checks.iter_mut().find(|c| c.family == "Missing Review Face").unwrap();
+        face.shown_as = Some("Different display face".to_owned());
+        assert!(review.check(&app).is_err());
     }
 }
