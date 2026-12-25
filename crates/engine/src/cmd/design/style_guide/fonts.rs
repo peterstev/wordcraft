@@ -53,7 +53,7 @@ impl GuidePlan {
                     let preferred = [(FontRole::Major, &self.heading_font), (FontRole::Minor, &self.body_font)]
                         .into_iter()
                         .filter(|(_, family)| font.eq_ignore_ascii_case(family))
-                        .find_map(|(role, _)| self.font_sources.get(&role)?.fallback.as_deref());
+                        .find_map(|(role, _)| self.font_sources.get(&role)?.alternative_for(font));
                     wordcraft_layout::para::substitute_face_with_guide(&s.doc, font, preferred).map(|face| face.get().family.clone())
                 } else {
                     crate::cmd::font::shown_as(&s.doc, font)

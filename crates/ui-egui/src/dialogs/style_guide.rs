@@ -280,8 +280,12 @@ impl StyleGuideForm {
                 .role(TypeRole::BodyStrong)
                 .show(ui);
             }
-            if let Some(fallback) = &source.fallback {
-                Text::new(crate::i18n::fmt(tl!("Suggested by the guide · {font}"), &[("font", fallback)])).show(ui);
+            // The main step already identifies a single recommendation. Show
+            // the individual suggestions here if the roles share a family.
+            if check.theme_roles.len() > 1
+                && let Some(alt) = source.alternative_for(font)
+            {
+                Text::new(crate::i18n::fmt(tl!("Recommended alternative · {font}"), &[("font", alt)])).show(ui);
             }
             if let Some(notes) = &source.install_notes {
                 Text::new(crate::i18n::fmt(tl!("Guide notes · {notes}"), &[("notes", notes)])).show(ui);

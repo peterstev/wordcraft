@@ -4140,19 +4140,30 @@ fn style_guide_reviews_two_fonts_and_never_makes_a_substitute_permanent_by_defau
     let mut guide: Json = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     guide["theme"]["fonts"] = json!({"major":"Absent Peak","minor":"Absent Valley"});
     guide["styles"] = json!({"heading1":{"font":{"themeRole":"major"}},"normal":{"font":{"themeRole":"minor"}}});
-    guide["fontSources"] = json!({"major":{"fallback":"Carlito"}});
+    guide["fontSources"] = json!({"major":{"fallback":"Source Sans 3"}});
     std::fs::write(&path, guide.to_string()).unwrap();
     open_named(&mut h, "styleGuide", json!({"path":path}));
     std::fs::remove_file(path).unwrap();
     press(&mut h, "Review Fonts…");
     assert!(h.query_by_label("Absent Peak is missing").is_some());
+    assert!(h.query_by_label("Recommended alternative · Source Sans 3 (already installed)").is_some());
+    assert!(h.query_by_label("Get Source Sans 3…").is_none());
+    assert!(h.query_by_label("Add Source Sans 3…").is_none());
     press(&mut h, "Use All Substitutes");
     assert!(h.query_by_label("In the document · Absent Peak").is_some());
     assert!(h.query_by_label("In the document · Absent Valley").is_some());
     assert_eq!(h.state().session.doc, before);
     press(&mut h, "Edit Absent Peak");
-    h.get_by_label("Replace Absent Peak permanently").click();
+    h.get_by_label("Replace Absent Peak with Source Sans 3 permanently").click();
     h.run_steps(3);
+    assert_eq!(fields_of(h.state(), "styleGuideFonts")["replacements"]["Absent Peak"], "Source Sans 3");
+    assert!(!h.get_by_label("Review Changes").accesskit_node().is_disabled());
+    // The placeholder is still available. Choosing it must prevent a blank replacement.
+    h.get_by_label("Replacement font").click();
+    h.run_steps(3);
+    h.key_press(egui::Key::Home);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
     assert!(h.get_by_label("Review Changes").accesskit_node().is_disabled());
     h.get_by_label("Replacement font").click();
     h.run_steps(3);
@@ -4161,8 +4172,10 @@ fn style_guide_reviews_two_fonts_and_never_makes_a_substitute_permanent_by_defau
     h.run_steps(4);
     let family = fields_of(h.state(), "styleGuideFonts")["replacements"]["Absent Peak"].as_str().unwrap().to_string();
     assert!(wordcraft_fonts::FontDb::global().has_family(&family));
+    let action = format!("Replace Absent Peak with {family} permanently");
+    assert!(h.query_by_label(&action).is_some());
     press(&mut h, "Review Changes");
-    assert!(h.query_by_label(&format!("Permanent replacement · {family}")).is_some());
+    assert!(h.query_by_label(&action).is_some());
     press(&mut h, "Back");
     assert!(h.query_by_label("Absent Valley is missing").is_some());
     press(&mut h, "Back");
@@ -4177,5 +4190,38 @@ fn style_guide_reviews_two_fonts_and_never_makes_a_substitute_permanent_by_defau
     assert_eq!(doc.styles.get("Heading1").unwrap().chr.font.as_ref(), Some(&family));
     assert_eq!(doc.settings.minor_font, "Absent Valley");
     h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.state().session.doc, before);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn style_guide_no_alternative_or_a_self_reference_uses_the_regular_substitute() {
+    let mut h = app_harness(app_with("No font changes yet"));
+    h.run_steps(3);
+    let before = h.state().session.doc.clone();
+    let path = std::env::temp_dir().join(format!("guide-self-reference-{}.wss", std::process::id()));
+    h.state_mut().run("design.saveStyleGuide", json!({"path":path})).unwrap();
+    let mut guide: Json = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    guide["theme"]["fonts"] = json!({"major":"Absent Summit","minor":"Absent Trail"});
+    guide["styles"] = json!({"heading1":{"font":{"themeRole":"major"}},"normal":{"font":{"themeRole":"minor"}}});
+    guide["fontSources"] = json!({"minor":{"fallback":"absent TRAIL"}});
+    std::fs::write(&path, guide.to_string()).unwrap();
+    open_named(&mut h, "styleGuide", json!({"path":path}));
+    std::fs::remove_file(path).unwrap();
+    press(&mut h, "Review Fonts…");
+    for name in ["Absent Summit", "Absent Trail"] {
+        let face = wordcraft_engine::cmd::font::shown_as(&before, name).unwrap();
+        assert!(h.query_by_label(&format!("Use {face} for now")).is_some());
+        assert!(h.query_by_label(&format!("Replace {name} with {face} permanently")).is_some());
+        assert!(h.query_by_label(&format!("Add {name}…")).is_some());
+        assert!(h.query_by_label("Recommended alternative · absent TRAIL").is_none());
+        assert!(h.query_by_label("Add absent TRAIL…").is_none());
+        if name == "Absent Summit" {
+            press(&mut h, "Next");
+        }
+    }
+    press(&mut h, "Review Changes");
+    assert!(h.query_by_label("In the document · Absent Summit").is_some());
+    assert!(h.query_by_label("In the document · Absent Trail").is_some());
     assert_eq!(h.state().session.doc, before);
 }

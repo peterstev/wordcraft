@@ -80,6 +80,13 @@ pub struct GuideFontSource {
     pub fallback: Option<String>,
 }
 
+impl GuideFontSource {
+    /// Ignore empty suggestions and self-references without changing the source on export.
+    pub fn alternative_for(&self, requested: &str) -> Option<&str> {
+        self.fallback.as_deref().map(str::trim).filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case(requested.trim()))
+    }
+}
+
 /// The family binding prevents a changed theme exporting another font's instructions.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppliedFontSource {

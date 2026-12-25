@@ -44,6 +44,12 @@ pub(super) struct FontReview {
 fn named(template: &str, font: &str) -> String {
     crate::i18n::fmt(template, &[("font", font)])
 }
+fn replace_label(original: &str, target: &str) -> String {
+    if target.is_empty() {
+        return named(tl!("Replace {font} permanently…"), original);
+    }
+    crate::i18n::fmt(tl!("Replace {old} with {new} permanently"), &[("old", original), ("new", target)])
+}
 fn uses(check: &GuideFontCheck) -> String {
     check
         .theme_roles
@@ -75,11 +81,7 @@ impl FontReview {
         self.base.guide.font_checks.iter().find(|c| &c.family == name)
     }
     fn recommended<'a>(&'a self, check: &GuideFontCheck) -> Option<&'a str> {
-        check
-            .theme_roles
-            .iter()
-            .find_map(|r| self.base.guide.plan.font_sources.get(r)?.fallback.as_deref())
-            .filter(|name| !name.eq_ignore_ascii_case(&check.family))
+        check.theme_roles.iter().find_map(|r| self.base.guide.plan.font_sources.get(r)?.alternative_for(&check.family))
     }
     fn begin(&mut self, name: String, get: bool) {
         self.stage = Stage::Add;
@@ -154,7 +156,7 @@ impl FontReview {
             });
             Text::new(uses(check)).role(TypeRole::Caption).show(ui);
             if replacement.is_some() {
-                Text::new(named(tl!("Permanent replacement · {font}"), saved)).role(TypeRole::BodyStrong).show(ui);
+                Text::new(replace_label(name, saved)).role(TypeRole::BodyStrong).show(ui);
                 Text::new(named(tl!("In the document and on this Mac · {font}"), saved)).show(ui);
             } else {
                 Text::new(named(tl!("In the document · {font}"), saved)).show(ui);
@@ -200,10 +202,15 @@ impl FontReview {
             Some(face) => named(tl!("Use {font} for now"), face),
             None => named(tl!("Use {font}"), name),
         };
-        let mut replace = self.replacements.contains_key(name);
-        radio(ui, tl!("Font choice"), &mut replace, &keep, &named(tl!("Replace {font} permanently"), name));
+        // Only an explicit radio selection commits the proposed face to the
+        // review. An edited replacement must survive refresh and Back.
+        let proposed = check.shown_as.as_deref().filter(|f| !f.eq_ignore_ascii_case(name) && FontDb::global().has_family(f)).unwrap_or_default();
+        let choice = self.replacements.get(name);
+        let mut replace = choice.is_some();
+        let label = replace_label(name, choice.map_or(proposed, String::as_str));
+        radio(ui, tl!("Font choice"), &mut replace, &keep, &label);
         if replace {
-            let value = self.replacements.entry(name.clone()).or_default();
+            let value = self.replacements.entry(name.clone()).or_insert_with(|| proposed.to_owned());
             let mut entries = vec![Entry::new(String::new(), Label::from(tl!("Choose a font…")))];
             entries.extend(
                 FontDb::global().families().into_iter().filter(|f| !f.eq_ignore_ascii_case(name)).map(|f| Entry::new(f.clone(), Label::from(f))),
@@ -221,8 +228,11 @@ impl FontReview {
         }
         if missing && let Some(alt) = self.recommended(&check).map(str::to_owned) {
             Divider::horizontal().show(ui);
-            Text::new(named(tl!("The guide recommends {font}."), &alt)).show(ui);
-            if !FontDb::global().has_family(&alt) {
+            let installed = FontDb::global().has_family(&alt);
+            let description =
+                if installed { tl!("Recommended alternative · {font} (already installed)") } else { tl!("Recommended alternative · {font}") };
+            Text::new(named(description, &alt)).role(TypeRole::BodyStrong).show(ui);
+            if !installed {
                 let listed = acquire::listed(&alt);
                 if Button::new(named(if listed { tl!("Get {font}…") } else { tl!("Add {font}…") }, &alt)).show(ui).clicked() {
                     self.begin(alt, listed);

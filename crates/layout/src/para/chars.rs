@@ -187,7 +187,7 @@ fn guide_fallback<'a>(doc: &'a Document, name: &str) -> Option<&'a str> {
     [(&doc.settings.major_font, &doc.major_font_source), (&doc.settings.minor_font, &doc.minor_font_source)].into_iter().find_map(
         |(active, source)| {
             let src = source.as_ref()?;
-            (active == &src.family && name.eq_ignore_ascii_case(active)).then_some(src.advice.fallback.as_deref()).flatten()
+            (active == &src.family && name.eq_ignore_ascii_case(active)).then(|| src.advice.alternative_for(name)).flatten()
         },
     )
 }
