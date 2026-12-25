@@ -79,7 +79,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("design.applyGuideSizes", "Apply Guide Font Sizes", "Design › Document Formatting", style_guide::apply_sizes)
             .params(style_guide::SIZE_PARAMS),
         CommandSpec::new("design.applyStyleGuide", "Apply Style Guide", "Design › Themes", style_guide::apply_guide)
-            .params("The design.readStyleGuide result, optionally with selection {roles, colors, fonts}"),
+            .params("The design.readStyleGuide result, optionally with selection {roles, colors, fonts} and fontReplacements {requested family: installed family} for selected styles and theme fonts"),
         #[cfg(not(target_arch = "wasm32"))]
         CommandSpec::new("design.readStyleGuide", "Read Style Guide", "Design › Themes", style_guide::read_guide)
             .params(r#"{"path": path to a .wss or .json guide, "selection"?: {"roles": [string], "colors"?: bool, "fonts"?: bool}}"#)

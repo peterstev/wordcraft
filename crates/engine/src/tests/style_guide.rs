@@ -624,3 +624,40 @@ fn guide_export_keeps_only_applied_instructions_for_the_current_theme() {
     s.run("edit.undo", &json!({})).unwrap();
     assert_eq!(s.doc, before);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn guide_font_replacement_changes_only_selected_bindings_and_undo_restores_them() {
+    let mut s = Session::new(Document::from_text("A heading"));
+    let before = s.doc.clone();
+    let mut source = print_guide();
+    let path = std::env::temp_dir().join(format!("replace-font-{}.wss", std::process::id()));
+    let requested = "Absent Heading 62";
+    let body = "Absent Text 62";
+    let substitute = "Source Sans 3";
+    source["theme"]["fonts"] = json!({"major":requested,"minor":body});
+    source["fontSources"] = json!({"major":{"installNotes":"Heading notes"},"minor":{"fallback":substitute}});
+    std::fs::write(&path, source.to_string()).unwrap();
+    let mut plan = s.run("design.readStyleGuide", &json!({"path":path})).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let alt = crate::cmd::font::shown_as(&s.doc, requested).unwrap();
+    assert!(plan["fontChecks"].as_array().unwrap().iter().any(|c| c["family"] == body && c["shownAs"] == substitute));
+    plan["fontReplacements"] = json!({(requested):"Also absent 62"});
+    assert!(s.run("design.applyStyleGuide", &plan).is_err());
+    assert_eq!(s.doc, before);
+    plan["fontReplacements"] = json!({(requested):alt});
+    s.run("design.applyStyleGuide", &plan).unwrap();
+    assert!(s.doc.major_font_source.is_none());
+    assert_eq!(s.doc.settings.major_font, alt);
+    assert_eq!(s.doc.settings.minor_font, body);
+    assert_eq!(crate::cmd::font::shown_as(&s.doc, body).as_deref(), Some(substitute));
+    assert_eq!(s.doc.styles.get("Title").unwrap().chr.font.as_ref(), Some(&alt));
+    let reopened = io::open_bytes("result.docx", &io::save_bytes("result.docx", &s.doc).unwrap()).unwrap();
+    assert_eq!(reopened.settings.minor_font, body);
+    assert_eq!(reopened.settings.major_font, alt);
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc, before);
+    plan["selection"] = json!({"roles":[],"colors":true});
+    assert!(s.run("design.applyStyleGuide", &plan).is_err());
+    assert_eq!(s.doc, before);
+}

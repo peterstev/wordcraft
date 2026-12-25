@@ -49,7 +49,15 @@ impl GuidePlan {
                 return;
             }
             if !checks.iter().any(|c| c.family == font) {
-                let shown_as = crate::cmd::font::shown_as(&s.doc, font);
+                let shown_as = if self.fonts() {
+                    let preferred = [(FontRole::Major, &self.heading_font), (FontRole::Minor, &self.body_font)]
+                        .into_iter()
+                        .filter(|(_, family)| font.eq_ignore_ascii_case(family))
+                        .find_map(|(role, _)| self.font_sources.get(&role)?.fallback.as_deref());
+                    wordcraft_layout::para::substitute_face_with_guide(&s.doc, font, preferred).map(|face| face.get().family.clone())
+                } else {
+                    crate::cmd::font::shown_as(&s.doc, font)
+                };
                 let mut check = GuideFontCheck { family: font.to_owned(), shown_as, ..Default::default() };
                 if check.shown_as.is_some() {
                     if let Some(download) = wordcraft_fonts::download::download_for(font) {
@@ -119,5 +127,38 @@ mod tests {
         let index = store().unwrap();
         assert!(index.find_face("EB Garamond", "Regular").is_ok());
         assert!(index.find_face("Absent Summit", "Regular").is_err());
+    }
+}
+
+impl GuidePlan {
+    // Called after resolving the selection. Never use a fallback as a
+    // replacement unless the writer explicitly chose it.
+    pub(super) fn replace_selected_fonts(&mut self, choices: &std::collections::BTreeMap<String, String>) -> Result<(), crate::CmdError> {
+        let fonts = self.fonts();
+        for (from, to) in choices {
+            let applies = fonts && (from == &self.heading_font || from == &self.body_font)
+                || self.styles.iter().any(|r| self.includes(r) && r.style_id.is_some() && r.font.as_ref() == Some(from));
+            if !applies || from.eq_ignore_ascii_case(to) || !wordcraft_fonts::FontDb::global().has_family(to) {
+                return Err(crate::CmdError::Params(format!("invalid or unavailable font replacement: {from:?} to {to:?}")));
+            }
+        }
+        if fonts {
+            for (role, family) in [(FontRole::Major, &mut self.heading_font), (FontRole::Minor, &mut self.body_font)] {
+                if let Some(replacement) = choices.get(family) {
+                    family.clone_from(replacement);
+                    self.font_sources.remove(&role);
+                }
+            }
+        }
+        for row in &mut self.styles {
+            if row.style_id.is_some()
+                && self.selection.as_ref().is_none_or(|c| c.roles.contains(&row.role))
+                && let Some(name) = &mut row.font
+                && let Some(replacement) = choices.get(name)
+            {
+                name.clone_from(replacement);
+            }
+        }
+        Ok(())
     }
 }

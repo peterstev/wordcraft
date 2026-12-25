@@ -171,17 +171,28 @@ pub(super) fn lookup_script_family<'f>(doc: &'f Document, font: &'f str) -> &'f 
 }
 
 pub(super) fn lookup_family_in<'f>(db: &wordcraft_fonts::FontDb, doc: &'f Document, font: &'f str) -> &'f str {
-    lookup_in(db, doc, font, true)
+    lookup_in(db, doc, font, true, guide_fallback(doc, font))
 }
 
 /// The family to look a run's East Asian (`w:eastAsia`) or complex-script (`w:cs`) font up as:
 /// rules 1 and 3 of [`lookup_family`], not the core fonts of rule 2 nor the Calibri of rule 4,
 /// which have no CJK; a missing one keeps its name, and the script's own fallback draws it.
 pub(super) fn lookup_script_family_in<'f>(db: &wordcraft_fonts::FontDb, doc: &'f Document, font: &'f str) -> &'f str {
-    lookup_in(db, doc, font, false)
+    lookup_in(db, doc, font, false, None)
 }
 
-fn lookup_in<'f>(db: &wordcraft_fonts::FontDb, doc: &'f Document, font: &'f str, run_font: bool) -> &'f str {
+// A guide's advice belongs to the open document. A later theme change
+// invalidates the binding and the original family always wins if present.
+fn guide_fallback<'a>(doc: &'a Document, name: &str) -> Option<&'a str> {
+    [(&doc.settings.major_font, &doc.major_font_source), (&doc.settings.minor_font, &doc.minor_font_source)].into_iter().find_map(
+        |(active, source)| {
+            let src = source.as_ref()?;
+            (active == &src.family && name.eq_ignore_ascii_case(active)).then_some(src.advice.fallback.as_deref()).flatten()
+        },
+    )
+}
+
+fn lookup_in<'f>(db: &wordcraft_fonts::FontDb, doc: &'f Document, font: &'f str, run_font: bool, preferred: Option<&'f str>) -> &'f str {
     let settings = &doc.settings;
     // A fallback list (`Liberation Serif;Times New Roman`) is in a class when one of its
     // candidates is.
@@ -198,6 +209,9 @@ fn lookup_in<'f>(db: &wordcraft_fonts::FontDb, doc: &'f Document, font: &'f str,
     let missing = if font.contains(';') { wordcraft_fonts::word::resolve_in(db, font, false, false).substituted } else { !installed(font) };
     if !missing {
         return font;
+    }
+    if let Some(family) = preferred.filter(|name| db.has_family(name)) {
+        return family;
     }
     // Calibri has no list of its own because the generic sans list is its (Carlito first).
     let drawable =
@@ -283,10 +297,15 @@ fn thai_or_latin(c: char) -> bool {
 /// missing font the document classes as roman is drawn in [`MISSING_ROMAN_FONT`]); `None` when it
 /// is installed. Characters the face lacks are drawn in fallback faces.
 pub fn substitute_face(doc: &Document, font: &str) -> Option<FaceRef> {
+    substitute_face_with_guide(doc, font, guide_fallback(doc, font))
+}
+
+/// Resolve a proposed theme before it replaces the open document’s font instructions.
+pub fn substitute_face_with_guide(doc: &Document, font: &str, preferred: Option<&str>) -> Option<FaceRef> {
     if font.trim().is_empty() {
         return None;
     }
-    let family = lookup_family(doc, font);
+    let family = lookup_in(wordcraft_fonts::FontDb::global(), doc, font, true, preferred);
     let r = wordcraft_fonts::word::resolve(family, false, false);
     (r.substituted || family != font).then_some(r.face)
 }

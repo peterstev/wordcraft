@@ -346,6 +346,10 @@ pub(super) fn apply_guide(s: &mut Session, params: &Value) -> CmdResult {
         return Err(CmdError::Params("select at least one style or theme component".into()));
     }
     plan.resolve_selection(s)?;
+    if let Some(raw) = params.get("fontReplacements") {
+        let replacements: BTreeMap<String, String> = serde_json::from_value(raw.clone()).map_err(|e| CmdError::Params(e.to_string()))?;
+        plan.replace_selected_fonts(&replacements)?;
+    }
     let edits = plan.edits(s)?;
     if !plan.styles.iter().any(|row| row.style_id.is_some()) {
         return Err(CmdError::Params("no guide styles match this document".into()));
@@ -356,6 +360,9 @@ pub(super) fn apply_guide(s: &mut Session, params: &Value) -> CmdResult {
     if instructions_changed {
         s.doc.major_font_source = plan.font_source(FontRole::Major);
         s.doc.minor_font_source = plan.font_source(FontRole::Minor);
+    }
+    if instructions_changed && !changed {
+        s.relayout();
     }
     if changed {
         let sheet = Arc::make_mut(&mut s.doc.styles);
