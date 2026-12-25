@@ -12,13 +12,13 @@ import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-APP = "5c6b6eedc560c52becb4cd759ad75e832d92b61e"
-LIB = "2ae5808b8dd8e5fa5162ca146e23c4f30d757f35"
+APP = "7988363a052201c406f801dffae0a45eb50c49fe"
+LIB = "8173df5134a9706c48148be52b90af118d234233"
 FONTS = "b076417b5880bd4154bd22f00695b1d28c6bea83"
 I18N = "02f5956811881daad9ea25c87501671b1e140a97"
 SOURCES = [
-    ("app", "peterstev/wordcraft", APP, 10),
-    ("craft-libs", "peterstev/craft-libs", LIB, 5),
+    ("app", "peterstev/wordcraft", APP, 12),
+    ("craft-libs", "peterstev/craft-libs", LIB, 6),
     ("craft-fonts", "storytold/craft-fonts", FONTS, 1),
     ("craft-i18n", "storytold/craft-i18n", I18N, 1),
 ]
